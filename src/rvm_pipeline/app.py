@@ -52,11 +52,17 @@ def _parse_args(argv=None) -> argparse.Namespace:
 
     p.add_argument("--model", default="", help="path to RVM TorchScript model (.torchscript)")
     p.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
-    p.add_argument("--downsample-ratio", type=float, default=0.25)
+    p.add_argument("--downsample-ratio", default="auto",
+                   help="float in (0,1] or 'auto' (resolution-aware: 0.25 @1080p, 0.125 @4K)")
     p.add_argument("--fp16", action="store_true")
+    p.add_argument("--no-auto-cut-reset", dest="auto_cut_reset", action="store_false", default=True,
+                   help="disable scene-cut detection (RVM recurrent state will persist across cuts)")
+    p.add_argument("--cut-threshold", type=float, default=0.35,
+                   help="mean L1 (0..1) above this triggers a state reset")
 
     p.add_argument("--background", default="#202020", help="solid color (#rrggbb / name) or video path")
-    p.add_argument("--encoder", default="libx264", choices=["libx264", "nvenc"])
+    p.add_argument("--encoder", default="auto", choices=["auto", "libx264", "nvenc"],
+                   help="auto picks h264_nvenc when ffmpeg supports it, else libx264")
     p.add_argument("--crf", type=int, default=20)
     p.add_argument("--output-dir", default="outputs")
     p.add_argument("--output-name", default="", help="overrides auto-generated Reels_YYYYMMDD_HHMM.mp4")
@@ -105,11 +111,17 @@ def run(argv=None) -> int:
         height=args.height,
         fps=args.fps,
     )
+    try:
+        downsample = float(args.downsample_ratio)
+    except (TypeError, ValueError):
+        downsample = "auto"
     matt_cfg = MattingConfig(
         model_path=args.model or None,
         device=args.device,
-        downsample_ratio=args.downsample_ratio,
+        downsample_ratio=downsample,
         fp16=args.fp16,
+        auto_reset_on_cut=args.auto_cut_reset,
+        cut_threshold=args.cut_threshold,
     )
     guard_cfg = ColorGuardConfig(
         enabled=args.color_guard,
@@ -141,12 +153,13 @@ def run(argv=None) -> int:
     frames = 0
     notes_parts: list[str] = []
 
-    print(f"[pipeline] source={args.source} target={args.source_target!r} "
-          f"backend={engine.backend_name} encoder={args.encoder}")
-    print(f"[pipeline] writing → {video_path}")
-
     try:
         with open_source(src_cfg) as source, FFmpegCompositor(comp_cfg) as compositor:
+            resolved_encoder = compositor.resolved_encoder
+            print(f"[pipeline] source={args.source} target={args.source_target!r} "
+                  f"backend={engine.backend_name} encoder={resolved_encoder} "
+                  f"auto_cut_reset={args.auto_cut_reset}")
+            print(f"[pipeline] writing → {video_path}")
             roi_guard: ROIGuard | None = None
 
             for ts, frame_bgr in source.frames():
@@ -187,6 +200,12 @@ def run(argv=None) -> int:
     elapsed = time.monotonic() - t0
     finished_at = datetime.now()
 
+    auto_notes = [
+        f"downsample_ratio={engine.downsample_ratio}",
+        f"scene cuts detected (state reset count): {engine.cuts_detected}",
+        f"encoder resolved → {resolved_encoder}",
+    ]
+    notes_parts = (notes_parts or []) + auto_notes
     report = RunReport(
         output_video=video_path,
         source_kind=args.source,
@@ -195,7 +214,7 @@ def run(argv=None) -> int:
         height=args.height,
         fps=args.fps,
         matting_backend=engine.backend_name,
-        encoder=args.encoder,
+        encoder=resolved_encoder,
         frames=frames,
         elapsed_seconds=elapsed,
         color_guard=guard_cfg.enabled,
@@ -203,7 +222,7 @@ def run(argv=None) -> int:
         background=args.background,
         started_at=started_at,
         finished_at=finished_at,
-        notes="\n".join(notes_parts) if notes_parts else None,
+        notes="\n".join(notes_parts),
     )
     write_report(report_path, report)
     print(f"[pipeline] frames={frames} avg_fps={report.average_fps:.2f}")

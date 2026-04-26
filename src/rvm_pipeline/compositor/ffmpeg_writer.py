@@ -6,8 +6,17 @@ into a single FFmpeg encoder. This avoids juggling a multi-input
 ``filter_complex`` and is robust on machines without NVENC.
 
 Encoder selection:
-  * ``--encoder nvenc``   — h264_nvenc (NVIDIA GPU)
-  * ``--encoder libx264`` — software fallback (default)
+  * ``auto``    — probes for h264_nvenc, falls back to libx264
+  * ``nvenc``   — h264_nvenc (NVIDIA GPU)
+  * ``libx264`` — software (CPU)
+
+Why ``nvenc`` is safe to run alongside CUDA RVM:
+  * ``h264_nvenc`` uses the dedicated NVENC silicon, not SM cores
+  * RVM/CUDA inference uses SM cores
+  * They share VRAM but not compute units
+  * What causes contention is *capture/scene compositing* (e.g. OBS) on
+    the same GPU. For that case, pipe the matted output via NDI and
+    have OBS pick it up — no GPU contention with the encode unit.
 
 Background source:
   * a video file path (loops via ffmpeg pre-decoded frames if shorter)
@@ -16,6 +25,7 @@ Background source:
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import subprocess
@@ -33,9 +43,31 @@ class CompositorConfig:
     fps: float
     output_path: str
     background: str = "#202020"     # color literal or video path
-    encoder: str = "libx264"         # "libx264" | "nvenc"
+    encoder: str = "libx264"         # "auto" | "libx264" | "nvenc"
     crf: int = 20
     preset: str = "veryfast"
+
+
+@functools.lru_cache(maxsize=1)
+def has_nvenc() -> bool:
+    """True iff the local ffmpeg ships with the h264_nvenc encoder."""
+    if shutil.which("ffmpeg") is None:
+        return False
+    try:
+        out = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-encoders"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return "h264_nvenc" in out.stdout
+
+
+def resolve_encoder(name: str) -> str:
+    """Resolve ``"auto"`` to a concrete encoder name."""
+    if name == "auto":
+        return "nvenc" if has_nvenc() else "libx264"
+    return name
 
 
 class BackgroundProvider:
@@ -98,6 +130,9 @@ class FFmpegCompositor:
             raise RuntimeError("ffmpeg binary not found on PATH.")
         os.makedirs(os.path.dirname(os.path.abspath(cfg.output_path)) or ".", exist_ok=True)
         self.background = BackgroundProvider(cfg.background, cfg.width, cfg.height)
+        self.resolved_encoder = resolve_encoder(cfg.encoder)
+        if cfg.encoder == "nvenc" and self.resolved_encoder != "nvenc":
+            raise RuntimeError("ffmpeg has no h264_nvenc encoder available.")
         self._proc = subprocess.Popen(
             self._build_cmd(),
             stdin=subprocess.PIPE,
@@ -107,7 +142,7 @@ class FFmpegCompositor:
 
     def _build_cmd(self) -> list[str]:
         c = self.cfg
-        if c.encoder == "nvenc":
+        if self.resolved_encoder == "nvenc":
             video_codec = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", str(c.crf)]
         else:
             video_codec = ["-c:v", "libx264", "-preset", c.preset, "-crf", str(c.crf)]
