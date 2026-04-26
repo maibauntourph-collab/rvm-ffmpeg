@@ -36,15 +36,29 @@ a public ``*.hf.space`` URL.
 After the build the live demo lives at:
   https://huggingface.co/spaces/<your-username>/rvm-ffmpeg
 
-### npm-style deploy commands (Cloudflare Pages via wrangler)
+### npm-style deploy commands
+
+**Cloudflare Pages** (wrangler):
 ```bash
-npm install                  # installs wrangler dev dep
+npm install                  # installs wrangler + vercel dev deps
 npx wrangler login           # one-time browser auth with Cloudflare
-npm run deploy               # publishes cloudflare-pages/ → rvm-ffmpeg.pages.dev
-npm run deploy:preview       # preview branch URL (rvm-ffmpeg-<branch>.pages.dev)
-npm run dev                  # starts the local Gradio UI
-npm run dev:reload           # same with hot-reload
-npm run tunnel               # exposes localhost via Cloudflare Tunnel
+npm run deploy               # → rvm-ffmpeg.pages.dev
+npm run deploy:preview       # preview branch URL
+```
+
+**Vercel** (fallback when Cloudflare access is restricted):
+```bash
+npm install
+npx vercel login             # one-time email auth with Vercel
+npm run deploy:vercel        # → rvm-ffmpeg.vercel.app
+npm run deploy:vercel:preview
+```
+
+**Common**:
+```bash
+npm run dev                  # local Gradio UI
+npm run dev:reload           # hot-reload
+npm run tunnel               # localhost via Cloudflare Tunnel
 npm test                     # python unittests
 ```
 
@@ -56,6 +70,16 @@ page that links to the live HF Space:
   2. **Connect to Git** → pick this repository
   3. Build command: *(leave blank)*  Output dir: ``cloudflare-pages/``
   4. Project name: ``rvm-ffmpeg`` → URL becomes ``rvm-ffmpeg.pages.dev``
+
+### Vercel (Connect-from-Git fallback)
+Same idea, different host. ``vercel.json`` already pins the output
+directory so Vercel auto-detects everything:
+
+  1. https://vercel.com/new
+  2. **Import Git Repository** → pick this repository
+  3. Project name: ``rvm-ffmpeg``
+  4. Framework Preset: **Other** (auto-set from `vercel.json`)
+  5. **Deploy** → URL becomes ``rvm-ffmpeg.vercel.app``
 
 ### Cloudflare Tunnel (your server, public URL)
 ```bash

@@ -42,6 +42,7 @@ Thumbs.db
 .vscode/
 *.swp
 
-# Node / wrangler (deploy tooling only)
+# Node / wrangler / vercel (deploy tooling only)
 node_modules/
 .wrangler/
+.vercel/

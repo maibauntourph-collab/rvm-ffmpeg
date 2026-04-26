@@ -9,12 +9,15 @@
     "build": "echo 'Static landing page in cloudflare-pages/ — no build step needed.'",
     "deploy": "wrangler pages deploy cloudflare-pages --project-name=rvm-ffmpeg --branch=main",
     "deploy:preview": "wrangler pages deploy cloudflare-pages --project-name=rvm-ffmpeg",
+    "deploy:vercel": "vercel --prod",
+    "deploy:vercel:preview": "vercel",
     "tunnel": "bash scripts/deploy_cloudflare.sh",
     "test": "PYTHONPATH=src python -m unittest discover -s tests -v",
     "docker:build": "docker build -t rvm-studio .",
     "docker:run": "docker run --rm -p 7860:7860 -v \"$PWD/models:/app/models\" -v \"$PWD/outputs:/app/outputs\" rvm-studio"
   },
   "devDependencies": {
-    "wrangler": "^3.86.0"
+    "wrangler": "^3.86.0",
+    "vercel": "^39.0.0"
   }
 }
