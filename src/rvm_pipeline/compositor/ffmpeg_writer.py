@@ -50,17 +50,34 @@ class CompositorConfig:
 
 @functools.lru_cache(maxsize=1)
 def has_nvenc() -> bool:
-    """True iff the local ffmpeg ships with the h264_nvenc encoder."""
+    """True iff the local ffmpeg can actually encode via h264_nvenc.
+
+    Checks both compile-time (encoder listed in ``ffmpeg -encoders``) and
+    runtime (a 1-frame test encode succeeds — guards against the case
+    where the binary advertises NVENC but the NVIDIA driver / libcuda is
+    missing on the host).
+    """
     if shutil.which("ffmpeg") is None:
         return False
     try:
-        out = subprocess.run(
+        listed = subprocess.run(
             ["ffmpeg", "-hide_banner", "-encoders"],
             capture_output=True, text=True, timeout=5, check=False,
         )
     except (subprocess.TimeoutExpired, OSError):
         return False
-    return "h264_nvenc" in out.stdout
+    if "h264_nvenc" not in listed.stdout:
+        return False
+    try:
+        smoke = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=0.1",
+             "-c:v", "h264_nvenc", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=8, check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return smoke.returncode == 0
 
 
 def resolve_encoder(name: str) -> str:
@@ -136,7 +153,7 @@ class FFmpegCompositor:
         self._proc = subprocess.Popen(
             self._build_cmd(),
             stdin=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
         )
         self.frames_written = 0
 
@@ -173,7 +190,11 @@ class FFmpegCompositor:
         bg = self.background.next()
         composed = self.composite(fgr_bgr, alpha, bg)
         assert self._proc.stdin is not None
-        self._proc.stdin.write(composed.tobytes())
+        try:
+            self._proc.stdin.write(composed.tobytes())
+        except BrokenPipeError as e:
+            err = self._proc.stderr.read().decode("utf-8", "replace") if self._proc.stderr else ""
+            raise RuntimeError(f"ffmpeg died: {err.strip() or 'no stderr'}") from e
         self.frames_written += 1
 
     def close(self) -> None:

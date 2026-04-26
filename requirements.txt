@@ -5,6 +5,9 @@ opencv-python-headless>=4.8
 # Web UI
 gradio>=4.0
 
+# Optional cloud matting backend (only needed for the "replicate" mode in the UI):
+# replicate>=0.20
+
 # RVM model runtime — install torch separately for your CUDA version, e.g.:
 #   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu118
 torch>=2.0

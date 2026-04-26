@@ -35,6 +35,7 @@ if SRC not in sys.path:
 import gradio as gr  # noqa: E402
 
 from rvm_pipeline.compositor.ffmpeg_writer import CompositorConfig, FFmpegCompositor  # noqa: E402
+from rvm_pipeline.matting.rvm_engine import MattingConfig, MattingEngine  # noqa: E402
 from rvm_pipeline.preset import (  # noqa: E402
     ChromaConfig,
     Preset,
@@ -57,8 +58,23 @@ from run_chroma_demo import (  # noqa: E402
 
 PRESETS_DIR = os.path.join(ROOT, "presets")
 BACKGROUNDS_DIR = os.path.join(ROOT, "backgrounds")
+MODELS_DIR = os.path.join(ROOT, "models")
 OUTPUTS_DIR = os.path.join(ROOT, "outputs")
 REPORTS_DIR = os.path.join(ROOT, "reports")
+
+MATTING_MODES = [
+    "chroma-key (HSV + corner floodfill)",
+    "rvm (local TorchScript)",
+    "hybrid (RVM person + chroma object preserve)",
+    "replicate (cloud RVM)",
+]
+
+
+def _local_models() -> list[str]:
+    if not os.path.isdir(MODELS_DIR):
+        return []
+    return sorted(os.path.join(MODELS_DIR, n) for n in os.listdir(MODELS_DIR)
+                  if n.endswith(".torchscript"))
 
 
 # --- helpers --------------------------------------------------------------
@@ -171,6 +187,7 @@ def save_new_preset(name: str, description: str,
 # --- pipeline run --------------------------------------------------------
 
 def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
+                 matting_mode, rvm_model_path, replicate_token, replicate_model,
                  progress=gr.Progress(track_tqdm=False)):
     if not input_video:
         return None, "No input video provided.", "", "", ""
@@ -228,6 +245,31 @@ def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
     t0 = time.monotonic()
     frames = 0
 
+    rvm_engine = None
+    use_rvm = matting_mode in (MATTING_MODES[1], MATTING_MODES[2])
+    if use_rvm and rvm_model_path and os.path.isfile(rvm_model_path):
+        rvm_engine = MattingEngine(MattingConfig(
+            model_path=rvm_model_path, downsample_ratio="auto",
+        ))
+    use_chroma = matting_mode in (MATTING_MODES[0], MATTING_MODES[2])
+    rvm_only = matting_mode == MATTING_MODES[1]
+    replicate_path = None
+    if matting_mode == MATTING_MODES[3]:
+        try:
+            from rvm_pipeline.matting.replicate_engine import (
+                ReplicateMatter, ReplicateMattingConfig,
+            )
+            matter = ReplicateMatter(ReplicateMattingConfig(
+                api_token=replicate_token or None,
+                model=replicate_model or "cjwbw/rvm",
+            ))
+            replicate_path = matter.run(input_video)
+            input_video = replicate_path  # downstream reads the matted clip
+            use_chroma = False
+            rvm_engine = None
+        except Exception as e:
+            return None, f"Replicate failed: {e}", "", "", ""
+
     cap = cv2.VideoCapture(input_video)
     try:
         with FFmpegCompositor(comp_cfg) as comp:
@@ -235,12 +277,15 @@ def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     break
-                kill = _kill_mask(frame, lo1, up1, lo2, up2,
-                                  feather, erode_px=erode_kill,
-                                  object_aware=object_aware,
-                                  lab_red_a=lab_red_a)
+                if use_chroma:
+                    kill = _kill_mask(frame, lo1, up1, lo2, up2,
+                                      feather, erode_px=erode_kill,
+                                      object_aware=object_aware,
+                                      lab_red_a=lab_red_a)
+                else:
+                    kill = np.zeros(frame.shape[:2], dtype=np.float32)
                 interior = None
-                if objects:
+                if objects and use_chroma:
                     keep = np.zeros(frame.shape[:2], dtype=np.float32)
                     for o in objects:
                         m = _protect_mask(
@@ -253,6 +298,15 @@ def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
                     kill = np.clip(kill - keep, 0.0, 1.0)
                     interior = keep
                 alpha = np.clip(1.0 - kill, 0.0, 1.0)
+                if rvm_engine is not None:
+                    _, rvm_alpha = rvm_engine.process(frame)
+                    if rvm_alpha.shape != alpha.shape:
+                        rvm_alpha = cv2.resize(rvm_alpha,
+                                               (alpha.shape[1], alpha.shape[0]))
+                    if rvm_only:
+                        alpha = rvm_alpha
+                    else:
+                        alpha = np.maximum(alpha, rvm_alpha)
                 fgr = _despill(frame, kill, spill,
                                interior_mask=interior,
                                interior_strength=interior_spill)
@@ -284,15 +338,18 @@ def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
     ))
 
     modules = [
-        ("FFmpeg encoder",       "libx264", True),
+        ("FFmpeg encoder",       comp_cfg.encoder, True),
         ("Background source",    f"{os.path.basename(background) if os.path.isfile(background) else background}", True),
-        ("Chroma key (HSV)",     f"{lo1}->{up1}" + (f", {lo2}->{up2}" if lo2 else ""), True),
-        ("Lab a-channel kill",   f"a > {lab_red_a}", lab_red_a > 0),
-        ("Object-aware floodfill", "corners + connected-components", object_aware),
-        ("Erode kill mask",      f"{erode_kill}px", erode_kill > 0),
-        ("Despill",              f"{spill:.2f}", spill > 0),
-        ("Object protect (HSV)", f"{len(objects)} declared", bool(objects)),
-        ("RVM matter (TorchScript)", "not used in chroma path",  False),
+        ("Chroma key (HSV)",     f"{lo1}->{up1}" + (f", {lo2}->{up2}" if lo2 else ""), use_chroma),
+        ("Lab a-channel kill",   f"a > {lab_red_a}", use_chroma and lab_red_a > 0),
+        ("Object-aware floodfill", "corners + connected-components", use_chroma and object_aware),
+        ("Erode kill mask",      f"{erode_kill}px", use_chroma and erode_kill > 0),
+        ("Despill",              f"{spill:.2f}", use_chroma and spill > 0),
+        ("Object protect (HSV)", f"{len(objects)} declared", use_chroma and bool(objects)),
+        ("RVM matter (TorchScript)",
+         (rvm_engine.backend_name + f" / ratio={rvm_engine.downsample_ratio}") if rvm_engine else "off",
+         rvm_engine is not None),
+        ("Mode",                 matting_mode, True),
     ]
     modules_md = "### Pipeline modules\n" + "\n".join(
         f"- {'✅' if active else '⬜'} **{name}** — {detail}" for name, detail, active in modules
@@ -344,6 +401,31 @@ def build_ui() -> gr.Blocks:
             with gr.Row():
                 with gr.Column():
                     inp = gr.Video(label="Input clip")
+                    matting_dd = gr.Dropdown(
+                        label="Matting mode",
+                        choices=MATTING_MODES,
+                        value=MATTING_MODES[2],   # default to hybrid
+                        info="chroma = solid backdrop only · rvm = AI human "
+                             "matting only · hybrid = RVM person + chroma "
+                             "object preserve · replicate = run on cloud",
+                    )
+                    rvm_model_dd = gr.Dropdown(
+                        label="Local RVM model (TorchScript)",
+                        choices=_local_models() or ["(none)"],
+                        value=(_local_models() or ["(none)"])[0],
+                        info="needed for rvm / hybrid modes",
+                    )
+                    with gr.Row():
+                        repl_token = gr.Textbox(
+                            label="Replicate API token",
+                            type="password",
+                            placeholder="r8_...   (only for replicate mode)",
+                        )
+                        repl_model = gr.Textbox(
+                            label="Replicate model",
+                            value="cjwbw/rvm",
+                            info="e.g. cjwbw/rvm, lucataco/modnet",
+                        )
                     preset_dd = gr.Dropdown(
                         label="Preset", choices=_preset_choices(),
                         value=(_preset_choices() or [None])[0],
@@ -362,7 +444,8 @@ def build_ui() -> gr.Blocks:
                     json_view = gr.Code(label="Raw values (JSON)", language="json")
             run_btn.click(
                 run_pipeline,
-                inputs=[inp, preset_dd, bg_dd, bg_upload],
+                inputs=[inp, preset_dd, bg_dd, bg_upload,
+                        matting_dd, rvm_model_dd, repl_token, repl_model],
                 outputs=[out_video, status, offsets_md, perf, json_view],
             )
 

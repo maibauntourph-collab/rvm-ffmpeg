@@ -39,6 +39,7 @@ if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
 from rvm_pipeline.compositor.ffmpeg_writer import CompositorConfig, FFmpegCompositor  # noqa: E402
+from rvm_pipeline.matting.rvm_engine import MattingConfig, MattingEngine  # noqa: E402
 from rvm_pipeline.preset import load_preset  # noqa: E402
 from rvm_pipeline.utils.report import RunReport, write_report  # noqa: E402
 
@@ -165,7 +166,12 @@ def _parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--interior-spill", type=float, default=0.0,
                    help="spill suppression inside protect-mask interiors (0..1) — "
                         "removes red bounce-light from gold/teal object surfaces")
-    p.add_argument("--encoder", default="libx264", choices=["libx264", "nvenc"])
+    p.add_argument("--encoder", default="auto", choices=["auto", "libx264", "nvenc"])
+    p.add_argument("--rvm-model", default="",
+                   help="path to RVM .torchscript — when set, the chroma kill is "
+                        "OR-combined with the RVM person matte so non-human props "
+                        "AND the person's hair/edges are preserved (hybrid mode)")
+    p.add_argument("--rvm-device", default="auto", choices=["auto", "cuda", "cpu"])
     p.add_argument("--output-name", default="")
     p.add_argument("--output-dir", default="outputs")
     p.add_argument("--report-dir", default="reports")
@@ -406,6 +412,14 @@ def main(argv=None) -> int:
                                _parse_triplet(args.protect_upper),
                                "cli-protect"))
 
+    rvm_engine: MattingEngine | None = None
+    if args.rvm_model:
+        rvm_engine = MattingEngine(MattingConfig(
+            model_path=args.rvm_model, device=args.rvm_device,
+            downsample_ratio="auto",
+        ))
+        print(f"[chroma] hybrid matting on  backend={rvm_engine.backend_name}")
+
     cap = cv2.VideoCapture(args.input)
     try:
         with FFmpegCompositor(comp_cfg) as comp:
@@ -442,6 +456,14 @@ def main(argv=None) -> int:
                     else args.interior_spill
                 )
                 alpha = np.clip(1.0 - kill, 0.0, 1.0)
+                if rvm_engine is not None:
+                    # Hybrid: union the RVM person alpha with the chroma keep
+                    # mask. Non-human props survive via chroma corner-floodfill;
+                    # the person's fine edges (hair, fabric) gain RVM precision.
+                    _, rvm_alpha = rvm_engine.process(frame)
+                    if rvm_alpha.shape != alpha.shape:
+                        rvm_alpha = cv2.resize(rvm_alpha, (alpha.shape[1], alpha.shape[0]))
+                    alpha = np.maximum(alpha, rvm_alpha)
                 fgr = _despill(frame, kill, args.spill,
                                interior_mask=interior,
                                interior_strength=interior_strength)
