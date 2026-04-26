@@ -1,6 +1,9 @@
 # Core
 numpy>=1.23
-opencv-python>=4.8
+opencv-python-headless>=4.8
+
+# Web UI
+gradio>=4.0
 
 # RVM model runtime — install torch separately for your CUDA version, e.g.:
 #   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu118
