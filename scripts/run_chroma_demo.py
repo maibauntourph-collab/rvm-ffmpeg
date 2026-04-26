@@ -140,6 +140,14 @@ def _parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--auto-border", type=float, default=0.10,
                    help="fraction of width/height treated as border for --auto")
     p.add_argument("--feather", type=int, default=5, help="kill-mask blur radius")
+    p.add_argument("--erode-kill", type=int, default=0,
+                   help="erode the kill mask by N px before feathering (saves small reddish features like polka dots)")
+    p.add_argument("--protect-lower", default="",
+                   help="optional HSV lower for foreground colour to force-keep (e.g. gold)")
+    p.add_argument("--protect-upper", default="",
+                   help="optional HSV upper for foreground colour to force-keep")
+    p.add_argument("--protect-feather", type=int, default=4,
+                   help="blur radius for the protect mask")
     p.add_argument("--spill", type=float, default=0.0,
                    help="spill desaturation strength on near-key pixels (0..1)")
     p.add_argument("--encoder", default="libx264", choices=["libx264", "nvenc"])
@@ -150,11 +158,28 @@ def _parse_args(argv=None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def _kill_mask(frame_bgr: np.ndarray, lo1, up1, lo2, up2, feather: int) -> np.ndarray:
+def _kill_mask(frame_bgr: np.ndarray, lo1, up1, lo2, up2,
+               feather: int, erode_px: int = 0) -> np.ndarray:
     hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
     m = cv2.inRange(hsv, np.array(lo1, np.uint8), np.array(up1, np.uint8))
     if lo2 is not None and up2 is not None:
         m = cv2.bitwise_or(m, cv2.inRange(hsv, np.array(lo2, np.uint8), np.array(up2, np.uint8)))
+    if erode_px > 0:
+        # Morphological open spares small isolated red islands (polka dots, lips, etc.)
+        k = max(1, erode_px) * 2 + 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, kernel)
+    if feather > 0:
+        kf = feather * 2 + 1
+        m = cv2.GaussianBlur(m, (kf, kf), 0)
+    return m.astype(np.float32) / 255.0
+
+
+def _protect_mask(frame_bgr: np.ndarray, lo, up, feather: int) -> np.ndarray:
+    if lo is None or up is None:
+        return None
+    hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
+    m = cv2.inRange(hsv, np.array(lo, np.uint8), np.array(up, np.uint8))
     if feather > 0:
         k = feather * 2 + 1
         m = cv2.GaussianBlur(m, (k, k), 0)
@@ -225,6 +250,9 @@ def main(argv=None) -> int:
     print(f"[chroma] {width}x{height} @ {fps:g}fps  bg={args.background}")
     print(f"[chroma] writing → {output_path}")
 
+    protect_lo = _parse_triplet(args.protect_lower) if args.protect_lower else None
+    protect_up = _parse_triplet(args.protect_upper) if args.protect_upper else None
+
     cap = cv2.VideoCapture(args.input)
     try:
         with FFmpegCompositor(comp_cfg) as comp:
@@ -232,7 +260,11 @@ def main(argv=None) -> int:
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     break
-                kill = _kill_mask(frame, lo1, up1, lo2, up2, args.feather)
+                kill = _kill_mask(frame, lo1, up1, lo2, up2,
+                                  args.feather, erode_px=args.erode_kill)
+                if protect_lo is not None:
+                    keep = _protect_mask(frame, protect_lo, protect_up, args.protect_feather)
+                    kill = np.clip(kill - keep, 0.0, 1.0)
                 alpha = np.clip(1.0 - kill, 0.0, 1.0)
                 fgr = _despill(frame, kill, args.spill)
                 comp.write(fgr, alpha)
