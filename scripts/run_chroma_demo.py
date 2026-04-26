@@ -39,6 +39,7 @@ if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
 from rvm_pipeline.compositor.ffmpeg_writer import CompositorConfig, FFmpegCompositor  # noqa: E402
+from rvm_pipeline.preset import load_preset  # noqa: E402
 from rvm_pipeline.utils.report import RunReport, write_report  # noqa: E402
 
 
@@ -127,6 +128,9 @@ def _auto_detect_key(input_path: str, sample_frames: int = 8, border_pct: float 
 def _parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Chroma-key composite demo.")
     p.add_argument("--input", required=True)
+    p.add_argument("--preset", default="",
+                   help="JSON preset (presets/*.json). Sets chroma + objects + ROI in one go; "
+                        "individual flags below still override.")
     p.add_argument("--background", default="green",
                    help="solid colour (#rrggbb / name) or video path")
     p.add_argument("--lower", default="0,120,60", help="primary HSV lower bound")
@@ -140,6 +144,14 @@ def _parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--auto-border", type=float, default=0.10,
                    help="fraction of width/height treated as border for --auto")
     p.add_argument("--feather", type=int, default=5, help="kill-mask blur radius")
+    p.add_argument("--lab-red-a", type=int, default=0,
+                   help="if >0, also mark pixels with Lab a-channel above this "
+                        "threshold as background (catches dark-red shadows on "
+                        "the wall that HSV misses; try 150 for red walls)")
+    p.add_argument("--object-aware", action="store_true",
+                   help="restrict the kill mask to the largest background component "
+                        "reachable from the frame corners — preserves any object "
+                        "that happens to share colours with the backdrop")
     p.add_argument("--erode-kill", type=int, default=0,
                    help="erode the kill mask by N px before feathering (saves small reddish features like polka dots)")
     p.add_argument("--protect-lower", default="",
@@ -158,12 +170,58 @@ def _parse_args(argv=None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def _largest_corner_component(binary_mask: np.ndarray) -> np.ndarray:
+    """Keep only the connected components touching at least one frame corner.
+
+    Studio backdrops always touch all four corners — but objects that share
+    the backdrop's colour (red dress, orange polka dots, gold inner folds)
+    do not. Restricting the kill mask to corner-reachable components lets
+    chroma-key act like a flood fill from the borders, preserving every
+    foreground feature regardless of colour overlap.
+    """
+    if binary_mask.dtype != np.uint8:
+        binary_mask = (binary_mask > 0).astype(np.uint8) * 255
+    h, w = binary_mask.shape
+    n_labels, labels = cv2.connectedComponents(binary_mask, connectivity=8)
+    if n_labels <= 1:
+        return binary_mask
+    corners = [(0, 0), (0, w - 1), (h - 1, 0), (h - 1, w - 1)]
+    edge_labels: set[int] = set()
+    for y, x in corners:
+        lab = int(labels[y, x])
+        if lab > 0:
+            edge_labels.add(lab)
+    # Also include any component that touches the very top/bottom rows or
+    # left/right columns — covers backdrops with corner props.
+    edge_labels.update(int(v) for v in np.unique(labels[0]) if v > 0)
+    edge_labels.update(int(v) for v in np.unique(labels[-1]) if v > 0)
+    edge_labels.update(int(v) for v in np.unique(labels[:, 0]) if v > 0)
+    edge_labels.update(int(v) for v in np.unique(labels[:, -1]) if v > 0)
+    if not edge_labels:
+        return np.zeros_like(binary_mask)
+    keep = np.isin(labels, list(edge_labels))
+    return (keep.astype(np.uint8) * 255)
+
+
 def _kill_mask(frame_bgr: np.ndarray, lo1, up1, lo2, up2,
-               feather: int, erode_px: int = 0) -> np.ndarray:
+               feather: int, erode_px: int = 0,
+               object_aware: bool = False,
+               lab_red_a: int = 0) -> np.ndarray:
     hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
     m = cv2.inRange(hsv, np.array(lo1, np.uint8), np.array(up1, np.uint8))
     if lo2 is not None and up2 is not None:
         m = cv2.bitwise_or(m, cv2.inRange(hsv, np.array(lo2, np.uint8), np.array(up2, np.uint8)))
+    if lab_red_a > 0:
+        # Lab a-channel catches dark-red shadows on the wall that HSV misses.
+        m = cv2.bitwise_or(m, _lab_red_mask(frame_bgr, a_thresh=lab_red_a))
+    if object_aware:
+        # Close small holes inside the wall first, then keep only the
+        # corner-reachable component(s). Ensures objects bisecting the
+        # backdrop (a person sitting on a swing) don't leave the wall
+        # behind them disconnected.
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+        closed = cv2.morphologyEx(m, cv2.MORPH_CLOSE, k)
+        m = _largest_corner_component(closed)
     if erode_px > 0:
         # Morphological open spares small isolated red islands (polka dots, lips, etc.)
         k = max(1, erode_px) * 2 + 1
@@ -175,15 +233,43 @@ def _kill_mask(frame_bgr: np.ndarray, lo1, up1, lo2, up2,
     return m.astype(np.float32) / 255.0
 
 
-def _protect_mask(frame_bgr: np.ndarray, lo, up, feather: int) -> np.ndarray:
+def _protect_mask(frame_bgr: np.ndarray, lo, up, feather: int,
+                  close_px: int = 9, dilate_px: int = 3) -> np.ndarray:
+    """Build a soft "force-keep" mask for an object colour range.
+
+    Robust to shadows and reflections:
+      * morphological closing fills shadow-induced holes inside the object
+      * dilation expands the mask outward to reach blown-out highlight rims
+      * gaussian feather softens the boundary so edits blend
+    """
     if lo is None or up is None:
         return None
     hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
     m = cv2.inRange(hsv, np.array(lo, np.uint8), np.array(up, np.uint8))
+    if close_px > 0:
+        ck = cv2.getStructuringElement(cv2.MORPH_ELLIPSE,
+                                       (close_px * 2 + 1, close_px * 2 + 1))
+        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, ck)
+    if dilate_px > 0:
+        dk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE,
+                                       (dilate_px * 2 + 1, dilate_px * 2 + 1))
+        m = cv2.dilate(m, dk, iterations=1)
     if feather > 0:
         k = feather * 2 + 1
         m = cv2.GaussianBlur(m, (k, k), 0)
     return m.astype(np.float32) / 255.0
+
+
+def _lab_red_mask(frame_bgr: np.ndarray, a_thresh: int = 150) -> np.ndarray:
+    """Lab a-channel based red mask.
+
+    The a-channel is much more stable for "red-ness" than HSV across lighting:
+    a high value means red regardless of brightness, so dark-red shadows on
+    the wall are still flagged as background. Returns a uint8 0/255 mask.
+    """
+    lab = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2LAB)
+    a = lab[..., 1]
+    return ((a > a_thresh)).astype(np.uint8) * 255
 
 
 def _despill(frame_bgr: np.ndarray, kill: np.ndarray, strength: float) -> np.ndarray:
@@ -217,17 +303,50 @@ def main(argv=None) -> int:
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     cap.release()
 
-    if args.auto:
+    preset = None
+    if args.preset:
+        preset = load_preset(args.preset)
+        print(f"[chroma] preset: {preset.name}")
+        if preset.chroma.auto:
+            lo1, up1, lo2, up2 = _auto_detect_key(
+                args.input, sample_frames=args.auto_samples, border_pct=args.auto_border,
+            )
+        else:
+            lo1 = preset.chroma.lower
+            up1 = preset.chroma.upper
+            lo2 = preset.chroma.lower2
+            up2 = preset.chroma.upper2
+        if not args.feather and preset.feather:
+            args.feather = preset.feather
+        else:
+            args.feather = preset.feather if not args.lower else args.feather
+        args.feather = preset.feather
+        args.erode_kill = preset.erode_kill if not args.erode_kill else args.erode_kill
+        args.spill = preset.spill if args.spill == 0.0 else args.spill
+        # Corner-floodfill is preserved across runs as a hard default — it is
+        # what guarantees that costume patterns sharing the backdrop's hue
+        # are not removed. Disable only via explicit `object_aware: false`
+        # in the preset JSON.
+        args.object_aware = bool(preset.object_aware) or args.object_aware
+        if not args.lab_red_a and preset.lab_red_a:
+            args.lab_red_a = preset.lab_red_a
+        protect_ranges = [(o.hsv_lower, o.hsv_upper, o.name) for o in preset.objects]
+    elif args.auto:
         lo1, up1, lo2, up2 = _auto_detect_key(
             args.input, sample_frames=args.auto_samples, border_pct=args.auto_border,
         )
-        print(f"[chroma] auto-detected key: lower={lo1} upper={up1}"
-              + (f"  lower2={lo2} upper2={up2}" if lo2 is not None else ""))
+        protect_ranges = []
     else:
         lo1 = _parse_triplet(args.lower)
         up1 = _parse_triplet(args.upper)
         lo2 = _parse_triplet(args.lower2) if args.lower2 else None
         up2 = _parse_triplet(args.upper2) if args.upper2 else None
+        protect_ranges = []
+    print(f"[chroma] key: lower={lo1} upper={up1}"
+          + (f"  lower2={lo2} upper2={up2}" if lo2 is not None else ""))
+    if protect_ranges:
+        for lo, up, name in protect_ranges:
+            print(f"[chroma] protect: {name}  lower={lo} upper={up}")
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M")
     out_name = args.output_name or f"Chroma_{stamp}.mp4"
@@ -250,8 +369,10 @@ def main(argv=None) -> int:
     print(f"[chroma] {width}x{height} @ {fps:g}fps  bg={args.background}")
     print(f"[chroma] writing → {output_path}")
 
-    protect_lo = _parse_triplet(args.protect_lower) if args.protect_lower else None
-    protect_up = _parse_triplet(args.protect_upper) if args.protect_upper else None
+    if args.protect_lower:
+        protect_ranges.append((_parse_triplet(args.protect_lower),
+                               _parse_triplet(args.protect_upper),
+                               "cli-protect"))
 
     cap = cv2.VideoCapture(args.input)
     try:
@@ -261,9 +382,26 @@ def main(argv=None) -> int:
                 if not ok or frame is None:
                     break
                 kill = _kill_mask(frame, lo1, up1, lo2, up2,
-                                  args.feather, erode_px=args.erode_kill)
-                if protect_lo is not None:
-                    keep = _protect_mask(frame, protect_lo, protect_up, args.protect_feather)
+                                  args.feather, erode_px=args.erode_kill,
+                                  object_aware=args.object_aware,
+                                  lab_red_a=args.lab_red_a)
+                if protect_ranges:
+                    keep = np.zeros(frame.shape[:2], dtype=np.float32)
+                    close_px = preset.protect_close if preset else 9
+                    dilate_px = preset.protect_dilate if preset else 3
+                    obj_overrides = (
+                        {o.name: (o.close_px, o.dilate_px, o.feather_px) for o in preset.objects}
+                        if preset else {}
+                    )
+                    for lo, up, name in protect_ranges:
+                        c, d, f = obj_overrides.get(name, (None, None, None))
+                        m = _protect_mask(
+                            frame, lo, up,
+                            f if f is not None else args.protect_feather,
+                            close_px=c if c is not None else close_px,
+                            dilate_px=d if d is not None else dilate_px,
+                        )
+                        keep = np.maximum(keep, m)
                     kill = np.clip(kill - keep, 0.0, 1.0)
                 alpha = np.clip(1.0 - kill, 0.0, 1.0)
                 fgr = _despill(frame, kill, args.spill)

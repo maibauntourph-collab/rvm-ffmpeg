@@ -1,0 +1,54 @@
+{
+  "name": "swing-red-wall",
+  "description": "Studio shot against a saturated red wall with gold wing prop, teal feathered swing seat, and polka-dot dress. Object-aware floodfill keeps every prop intact.",
+  "chroma": {
+    "auto": true,
+    "lower": [0, 213, 90],
+    "upper": [11, 255, 255],
+    "lower2": [171, 213, 90],
+    "upper2": [180, 255, 255]
+  },
+  "object_aware": true,
+  "feather": 3,
+  "erode_kill": 0,
+  "spill": 0.4,
+  "protect_feather": 4,
+  "protect_close": 11,
+  "protect_dilate": 4,
+  "lab_red_a": 150,
+  "objects": [
+    {
+      "name": "gold balloon",
+      "hsv_lower": [18, 90, 80],
+      "hsv_upper": [35, 255, 255],
+      "close_px": 13,
+      "dilate_px": 5,
+      "feather_px": 4
+    },
+    {
+      "name": "teal swing seat (fur)",
+      "hsv_lower": [80, 60, 60],
+      "hsv_upper": [110, 255, 230],
+      "close_px": 9,
+      "dilate_px": 6,
+      "feather_px": 6
+    },
+    {
+      "name": "dark hair",
+      "hsv_lower": [0, 0, 0],
+      "hsv_upper": [180, 255, 60],
+      "close_px": 3,
+      "dilate_px": 1,
+      "feather_px": 2
+    },
+    {
+      "name": "skin tone",
+      "hsv_lower": [0, 30, 90],
+      "hsv_upper": [25, 200, 255],
+      "close_px": 7,
+      "dilate_px": 2,
+      "feather_px": 3
+    }
+  ],
+  "roi_rects": []
+}

@@ -1,0 +1,25 @@
+{
+  "name": "swing-outdoor-sky",
+  "description": "Outdoor swing against a blue sky with clouds. Chroma-key alone is unreliable here — pair this preset with the RVM matter (app.py) for the subject and use the ROI strips below to anchor the jute ropes.",
+  "chroma": {
+    "auto": false,
+    "lower": [95, 60, 80],
+    "upper": [120, 200, 255]
+  },
+  "object_aware": false,
+  "feather": 5,
+  "erode_kill": 0,
+  "spill": 0.0,
+  "protect_feather": 4,
+  "objects": [
+    {
+      "name": "jute rope",
+      "hsv_lower": [0, 90, 40],
+      "hsv_upper": [25, 255, 220]
+    }
+  ],
+  "roi_rects": [
+    { "x": 200, "y": 0, "w": 35, "h": 950 },
+    { "x": 450, "y": 0, "w": 30, "h": 950 }
+  ]
+}
