@@ -167,6 +167,15 @@ def _parse_args(argv=None) -> argparse.Namespace:
                    help="spill suppression inside protect-mask interiors (0..1) — "
                         "removes red bounce-light from gold/teal object surfaces")
     p.add_argument("--encoder", default="auto", choices=["auto", "libx264", "nvenc"])
+    p.add_argument("--fg-scale", type=float, default=1.0,
+                   help="shrink the matted subject to this fraction of the "
+                        "canvas before composite (0.6 = 60%%)")
+    p.add_argument("--fg-anchor", default="center",
+                   choices=["center", "top", "bottom", "left", "right",
+                            "top-left", "top-right", "bottom-left", "bottom-right"],
+                   help="where to place the scaled subject inside the canvas")
+    p.add_argument("--fg-offset-x", type=int, default=0)
+    p.add_argument("--fg-offset-y", type=int, default=0)
     p.add_argument("--rvm-model", default="",
                    help="path to RVM .torchscript — when set, the chroma kill is "
                         "OR-combined with the RVM person matte so non-human props "
@@ -179,43 +188,56 @@ def _parse_args(argv=None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def _largest_corner_component(binary_mask: np.ndarray) -> np.ndarray:
-    """Keep only the connected components touching at least one frame corner.
+def _largest_corner_component(binary_mask: np.ndarray,
+                              min_trapped_size: int = 0) -> np.ndarray:
+    """Keep components reachable from a frame edge, plus any non-edge
+    components larger than ``min_trapped_size`` pixels.
 
-    Studio backdrops always touch all four corners — but objects that share
-    the backdrop's colour (red dress, orange polka dots, gold inner folds)
-    do not. Restricting the kill mask to corner-reachable components lets
-    chroma-key act like a flood fill from the borders, preserving every
-    foreground feature regardless of colour overlap.
+    Studio backdrops always touch all four edges — restricting the kill
+    mask to edge-reachable components preserves every foreground feature
+    that shares the backdrop's hue (e.g. small red polka dots).
+
+    But that leaves wall pixels TRAPPED in gaps between objects (between
+    a gold balloon and a swing rope, inside the swing seat, etc.) alive
+    in the keep set — they read as red contamination in the final
+    composite. Adding ``min_trapped_size`` lets us also kill any non-edge
+    component whose pixel count exceeds the threshold: gaps are usually
+    hundreds-to-thousands of pixels, polka dots are dozens. A threshold
+    of ~0.04% of the frame area is a good default.
     """
     if binary_mask.dtype != np.uint8:
         binary_mask = (binary_mask > 0).astype(np.uint8) * 255
     h, w = binary_mask.shape
-    n_labels, labels = cv2.connectedComponents(binary_mask, connectivity=8)
+    n_labels, labels, stats, _ = cv2.connectedComponentsWithStats(binary_mask, connectivity=8)
     if n_labels <= 1:
         return binary_mask
-    corners = [(0, 0), (0, w - 1), (h - 1, 0), (h - 1, w - 1)]
+
     edge_labels: set[int] = set()
-    for y, x in corners:
-        lab = int(labels[y, x])
-        if lab > 0:
-            edge_labels.add(lab)
-    # Also include any component that touches the very top/bottom rows or
-    # left/right columns — covers backdrops with corner props.
     edge_labels.update(int(v) for v in np.unique(labels[0]) if v > 0)
     edge_labels.update(int(v) for v in np.unique(labels[-1]) if v > 0)
     edge_labels.update(int(v) for v in np.unique(labels[:, 0]) if v > 0)
     edge_labels.update(int(v) for v in np.unique(labels[:, -1]) if v > 0)
-    if not edge_labels:
+
+    keep_labels = set(edge_labels)
+    if min_trapped_size > 0:
+        for label_id in range(1, n_labels):
+            if label_id in keep_labels:
+                continue
+            area = int(stats[label_id, cv2.CC_STAT_AREA])
+            if area >= min_trapped_size:
+                keep_labels.add(label_id)
+
+    if not keep_labels:
         return np.zeros_like(binary_mask)
-    keep = np.isin(labels, list(edge_labels))
+    keep = np.isin(labels, list(keep_labels))
     return (keep.astype(np.uint8) * 255)
 
 
 def _kill_mask(frame_bgr: np.ndarray, lo1, up1, lo2, up2,
                feather: int, erode_px: int = 0,
                object_aware: bool = False,
-               lab_red_a: int = 0) -> np.ndarray:
+               lab_red_a: int = 0,
+               min_trapped_size: int = 0) -> np.ndarray:
     hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
     m = cv2.inRange(hsv, np.array(lo1, np.uint8), np.array(up1, np.uint8))
     if lo2 is not None and up2 is not None:
@@ -224,13 +246,13 @@ def _kill_mask(frame_bgr: np.ndarray, lo1, up1, lo2, up2,
         # Lab a-channel catches dark-red shadows on the wall that HSV misses.
         m = cv2.bitwise_or(m, _lab_red_mask(frame_bgr, a_thresh=lab_red_a))
     if object_aware:
-        # Close small holes inside the wall first, then keep only the
-        # corner-reachable component(s). Ensures objects bisecting the
-        # backdrop (a person sitting on a swing) don't leave the wall
-        # behind them disconnected.
+        # Close small holes inside the wall first, then keep edge-reachable
+        # components — plus any non-edge component bigger than
+        # ``min_trapped_size`` so wall pixels trapped between objects are
+        # killed too (without sweeping up small costume features).
         k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
         closed = cv2.morphologyEx(m, cv2.MORPH_CLOSE, k)
-        m = _largest_corner_component(closed)
+        m = _largest_corner_component(closed, min_trapped_size=min_trapped_size)
     if erode_px > 0:
         # Morphological open spares small isolated red islands (polka dots, lips, etc.)
         k = max(1, erode_px) * 2 + 1
@@ -398,6 +420,8 @@ def main(argv=None) -> int:
     comp_cfg = CompositorConfig(
         width=width, height=height, fps=fps,
         output_path=output_path, background=args.background, encoder=args.encoder,
+        fg_scale=args.fg_scale, fg_anchor=args.fg_anchor,
+        fg_offset_x=args.fg_offset_x, fg_offset_y=args.fg_offset_y,
     )
 
     started = datetime.now()
@@ -427,10 +451,13 @@ def main(argv=None) -> int:
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     break
-                kill = _kill_mask(frame, lo1, up1, lo2, up2,
-                                  args.feather, erode_px=args.erode_kill,
-                                  object_aware=args.object_aware,
-                                  lab_red_a=args.lab_red_a)
+                kill = _kill_mask(
+                    frame, lo1, up1, lo2, up2,
+                    args.feather, erode_px=args.erode_kill,
+                    object_aware=args.object_aware,
+                    lab_red_a=args.lab_red_a,
+                    min_trapped_size=(preset.min_trapped_size if preset else 0),
+                )
                 interior = None
                 if protect_ranges:
                     keep = np.zeros(frame.shape[:2], dtype=np.float32)

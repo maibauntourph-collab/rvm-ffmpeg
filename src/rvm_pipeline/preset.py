@@ -84,6 +84,10 @@ class Preset:
     protect_close: int = 9
     protect_dilate: int = 3
     lab_red_a: int = 0
+    # Pixel size threshold: non-edge red components above this are also
+    # killed (catches wall pixels trapped in object gaps). Set to 0 to
+    # preserve all non-edge components (legacy behaviour).
+    min_trapped_size: int = 0
     objects: List[ProtectedObject] = field(default_factory=list)
     roi_rects: List[RoiRect] = field(default_factory=list)
 
@@ -130,6 +134,7 @@ class Preset:
             protect_close=int(data.get("protect_close", 9)),
             protect_dilate=int(data.get("protect_dilate", 3)),
             lab_red_a=int(data.get("lab_red_a", 0)),
+            min_trapped_size=int(data.get("min_trapped_size", 0)),
             objects=objects,
             roi_rects=roi,
         )

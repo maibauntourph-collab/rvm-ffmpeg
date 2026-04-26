@@ -188,6 +188,8 @@ def save_new_preset(name: str, description: str,
 
 def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
                  matting_mode, rvm_model_path, replicate_token, replicate_model,
+                 fg_scale, fg_anchor, fg_offset_x, fg_offset_y,
+                 obs_stream_url,
                  progress=gr.Progress(track_tqdm=False)):
     if not input_video:
         return None, "No input video provided.", "", "", ""
@@ -226,6 +228,7 @@ def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
     protect_close = preset.protect_close if preset else 9
     protect_dilate = preset.protect_dilate if preset else 3
     lab_red_a = preset.lab_red_a if preset else 0
+    min_trapped_size = preset.min_trapped_size if preset else 0
     objects = preset.objects if preset else []
 
     background = _resolve_background(bg_choice, bg_upload)
@@ -239,6 +242,11 @@ def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
     comp_cfg = CompositorConfig(
         width=width, height=height, fps=fps,
         output_path=out_path, background=background, encoder="libx264",
+        fg_scale=float(fg_scale or 1.0),
+        fg_anchor=fg_anchor or "center",
+        fg_offset_x=int(fg_offset_x or 0),
+        fg_offset_y=int(fg_offset_y or 0),
+        stream_url=(obs_stream_url or "").strip(),
     )
 
     started = datetime.now()
@@ -281,7 +289,8 @@ def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
                     kill = _kill_mask(frame, lo1, up1, lo2, up2,
                                       feather, erode_px=erode_kill,
                                       object_aware=object_aware,
-                                      lab_red_a=lab_red_a)
+                                      lab_red_a=lab_red_a,
+                                      min_trapped_size=min_trapped_size)
                 else:
                     kill = np.zeros(frame.shape[:2], dtype=np.float32)
                 interior = None
@@ -435,6 +444,38 @@ def build_ui() -> gr.Blocks:
                         value=_bg_choices()[0],
                     )
                     bg_upload = gr.Video(label="Or upload background")
+                    with gr.Accordion("Foreground placement", open=False):
+                        fg_scale_in = gr.Slider(
+                            label="Subject size", minimum=0.10, maximum=1.00,
+                            step=0.05, value=1.00,
+                            info="1.0 = full canvas; 0.6 makes the matted "
+                                 "subject 60% of canvas size",
+                        )
+                        fg_anchor_in = gr.Dropdown(
+                            label="Anchor",
+                            choices=["center", "top", "bottom", "left", "right",
+                                     "top-left", "top-right",
+                                     "bottom-left", "bottom-right"],
+                            value="center",
+                        )
+                        with gr.Row():
+                            fg_off_x_in = gr.Slider(
+                                label="Offset X (px)", minimum=-500, maximum=500,
+                                step=5, value=0,
+                            )
+                            fg_off_y_in = gr.Slider(
+                                label="Offset Y (px)", minimum=-500, maximum=500,
+                                step=5, value=0,
+                            )
+                    with gr.Accordion("OBS streaming output (optional)", open=False):
+                        obs_url_in = gr.Textbox(
+                            label="Stream URL",
+                            placeholder="udp://127.0.0.1:9999  "
+                                        "or  rtmp://localhost/live/stream",
+                            info="Leave empty to write only the mp4. "
+                                 "OBS Media Source: udp://@:9999 (UDP) "
+                                 "or the same RTMP URL (RTMP).",
+                        )
                     run_btn = gr.Button("Run", variant="primary")
                 with gr.Column():
                     out_video = gr.Video(label="Result")
@@ -445,7 +486,9 @@ def build_ui() -> gr.Blocks:
             run_btn.click(
                 run_pipeline,
                 inputs=[inp, preset_dd, bg_dd, bg_upload,
-                        matting_dd, rvm_model_dd, repl_token, repl_model],
+                        matting_dd, rvm_model_dd, repl_token, repl_model,
+                        fg_scale_in, fg_anchor_in, fg_off_x_in, fg_off_y_in,
+                        obs_url_in],
                 outputs=[out_video, status, offsets_md, perf, json_view],
             )
 

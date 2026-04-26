@@ -8,7 +8,7 @@
     "lower2": [171, 213, 90],
     "upper2": [180, 255, 255]
   },
-  "object_aware": true,
+  "object_aware": false,
   "feather": 3,
   "erode_kill": 0,
   "spill": 0.6,
@@ -16,15 +16,16 @@
   "protect_feather": 4,
   "protect_close": 11,
   "protect_dilate": 4,
-  "lab_red_a": 150,
+  "lab_red_a": 138,
+  "min_trapped_size": 0,
   "objects": [
     {
       "name": "gold balloon",
-      "hsv_lower": [18, 90, 80],
-      "hsv_upper": [35, 255, 255],
-      "close_px": 13,
-      "dilate_px": 5,
-      "feather_px": 4
+      "hsv_lower": [15, 40, 40],
+      "hsv_upper": [40, 255, 255],
+      "close_px": 19,
+      "dilate_px": 6,
+      "feather_px": 5
     },
     {
       "name": "teal swing seat (fur)",
@@ -45,10 +46,10 @@
     {
       "name": "skin tone",
       "hsv_lower": [0, 30, 90],
-      "hsv_upper": [25, 200, 255],
-      "close_px": 7,
-      "dilate_px": 2,
-      "feather_px": 3
+      "hsv_upper": [22, 180, 255],
+      "close_px": 5,
+      "dilate_px": 1,
+      "feather_px": 2
     }
   ],
   "roi_rects": []

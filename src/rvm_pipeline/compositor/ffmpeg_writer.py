@@ -46,6 +46,21 @@ class CompositorConfig:
     encoder: str = "libx264"         # "auto" | "libx264" | "nvenc"
     crf: int = 20
     preset: str = "veryfast"
+    # Foreground scaling (0..1) — shrinks the matted subject before
+    # compositing onto the background. 1.0 = full size.
+    fg_scale: float = 1.0
+    # Anchor for the scaled foreground inside the canvas.
+    # ``"center"`` | ``"bottom"`` | ``"top"`` | ``"bottom-left"`` | etc.
+    fg_anchor: str = "center"
+    # Optional explicit pixel offset added on top of the anchor.
+    fg_offset_x: int = 0
+    fg_offset_y: int = 0
+    # Optional streaming sink for OBS / NDI / RTMP integration. When set,
+    # the same encoded stream is written to this URL in parallel with the
+    # mp4 file. Examples:
+    #   udp://127.0.0.1:9999?pkt_size=1316       (OBS Media Source URL: udp://@:9999)
+    #   rtmp://localhost/live/stream             (OBS Media Source URL: same RTMP URL)
+    stream_url: str = ""
 
 
 @functools.lru_cache(maxsize=1)
@@ -163,6 +178,31 @@ class FFmpegCompositor:
             video_codec = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", str(c.crf)]
         else:
             video_codec = ["-c:v", "libx264", "-preset", c.preset, "-crf", str(c.crf)]
+
+        # When streaming to OBS, fan-out via ``tee`` to the file + the URL.
+        if c.stream_url:
+            stream_target = c.stream_url
+            if stream_target.startswith("udp://"):
+                stream_format = "mpegts"
+            elif stream_target.startswith("rtmp://") or stream_target.startswith("rtmps://"):
+                stream_format = "flv"
+            else:
+                stream_format = "mpegts"
+            tee = (
+                f"[f=mp4]{c.output_path}|"
+                f"[f={stream_format}]{stream_target}"
+            )
+            return [
+                "ffmpeg", "-y",
+                "-loglevel", "error",
+                "-f", "rawvideo", "-pix_fmt", "bgr24",
+                "-s", f"{c.width}x{c.height}", "-r", f"{c.fps}",
+                "-i", "-",
+                *video_codec,
+                "-pix_fmt", "yuv420p",
+                "-f", "tee", tee,
+            ]
+
         return [
             "ffmpeg", "-y",
             "-loglevel", "error",
@@ -182,11 +222,67 @@ class FFmpegCompositor:
         out = fgr_bgr.astype(np.float32) * a + bg_bgr.astype(np.float32) * (1.0 - a)
         return np.clip(out, 0, 255).astype(np.uint8)
 
+    def _place_scaled(self, fgr_bgr: np.ndarray, alpha: np.ndarray
+                      ) -> tuple[np.ndarray, np.ndarray]:
+        """Resize the matted subject to ``fg_scale`` and paste it onto a
+        full-canvas alpha at the requested anchor. The returned arrays
+        have the canvas size (W,H) so ``composite`` can blend them."""
+        cfg = self.cfg
+        W, H = cfg.width, cfg.height
+        scale = max(0.05, min(1.0, float(cfg.fg_scale)))
+        if scale >= 0.999:
+            return fgr_bgr, alpha
+        new_w = max(2, int(round(alpha.shape[1] * scale)))
+        new_h = max(2, int(round(alpha.shape[0] * scale)))
+        fgr_s = cv2.resize(fgr_bgr, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        alpha_s = cv2.resize(alpha, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+        canvas_fgr = np.zeros((H, W, 3), dtype=fgr_bgr.dtype)
+        canvas_alpha = np.zeros((H, W), dtype=alpha.dtype)
+        anchor = (cfg.fg_anchor or "center").lower()
+        if anchor in ("center", "centre", "middle"):
+            x = (W - new_w) // 2
+            y = (H - new_h) // 2
+        elif anchor == "top":
+            x = (W - new_w) // 2
+            y = 0
+        elif anchor == "bottom":
+            x = (W - new_w) // 2
+            y = H - new_h
+        elif anchor == "left":
+            x = 0
+            y = (H - new_h) // 2
+        elif anchor == "right":
+            x = W - new_w
+            y = (H - new_h) // 2
+        elif anchor in ("top-left", "top_left"):
+            x = 0; y = 0
+        elif anchor in ("top-right", "top_right"):
+            x = W - new_w; y = 0
+        elif anchor in ("bottom-left", "bottom_left"):
+            x = 0; y = H - new_h
+        elif anchor in ("bottom-right", "bottom_right"):
+            x = W - new_w; y = H - new_h
+        else:
+            x = (W - new_w) // 2
+            y = (H - new_h) // 2
+        x += cfg.fg_offset_x
+        y += cfg.fg_offset_y
+        x0 = max(0, x); y0 = max(0, y)
+        x1 = min(W, x + new_w); y1 = min(H, y + new_h)
+        sx0 = x0 - x; sy0 = y0 - y
+        sx1 = sx0 + (x1 - x0); sy1 = sy0 + (y1 - y0)
+        if x1 > x0 and y1 > y0:
+            canvas_fgr[y0:y1, x0:x1] = fgr_s[sy0:sy1, sx0:sx1]
+            canvas_alpha[y0:y1, x0:x1] = alpha_s[sy0:sy1, sx0:sx1]
+        return canvas_fgr, canvas_alpha
+
     def write(self, fgr_bgr: np.ndarray, alpha: np.ndarray) -> None:
         h, w = alpha.shape
         if (w, h) != (self.cfg.width, self.cfg.height):
             fgr_bgr = cv2.resize(fgr_bgr, (self.cfg.width, self.cfg.height), interpolation=cv2.INTER_AREA)
             alpha = cv2.resize(alpha, (self.cfg.width, self.cfg.height), interpolation=cv2.INTER_LINEAR)
+        if self.cfg.fg_scale < 0.999:
+            fgr_bgr, alpha = self._place_scaled(fgr_bgr, alpha)
         bg = self.background.next()
         composed = self.composite(fgr_bgr, alpha, bg)
         assert self._proc.stdin is not None
