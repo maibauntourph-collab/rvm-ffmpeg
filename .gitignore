@@ -22,6 +22,14 @@ outputs/*.jpg
 reports/*.md
 !reports/.gitkeep
 
+samples/*.mp4
+samples/*.mov
+!samples/.gitkeep
+
+backgrounds/*.mp4
+backgrounds/*.mov
+!backgrounds/.gitkeep
+
 # ROI presets created at runtime
 *.roi.json
 
