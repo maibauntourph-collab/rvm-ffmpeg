@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Model weights (downloaded separately)
+models/*.pth
+models/*.torchscript
+models/*.onnx
+!models/.gitkeep
+
+# Runtime artifacts
+outputs/*.mp4
+outputs/*.mov
+outputs/*.png
+outputs/*.jpg
+!outputs/.gitkeep
+
+reports/*.md
+!reports/.gitkeep
+
+# ROI presets created at runtime
+*.roi.json
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.idea/
+.vscode/
+*.swp
