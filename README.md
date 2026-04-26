@@ -26,9 +26,24 @@ python app.py            # opens http://localhost:7860
 
 ## Deployment
 
-### Hugging Face Spaces (one-shot)
-Push this repo to a Spaces repository — Spaces auto-detects `app.py` and
-`requirements.txt`.
+### Hugging Face Spaces (one-click) — recommended public URL
+Click below to create a Space pre-filled from this repo. HF builds
+``requirements.txt`` and runs ``app.py`` automatically. Free tier gives
+a public ``*.hf.space`` URL.
+
+  https://huggingface.co/new-space?sdk=gradio&repository=https://github.com/maibauntourph-collab/rvm-ffmpeg
+
+After the build the live demo lives at:
+  https://huggingface.co/spaces/<your-username>/rvm-ffmpeg
+
+### Cloudflare Pages (static landing page)
+For a vanity URL like ``rvm-ffmpeg.pages.dev``, deploy a static landing
+page that links to the live HF Space:
+
+  1. https://dash.cloudflare.com/?to=/:account/pages
+  2. **Connect to Git** → pick this repository
+  3. Build command: *(leave blank)*  Output dir: ``cloudflare-pages/``
+  4. Project name: ``rvm-ffmpeg`` → URL becomes ``rvm-ffmpeg.pages.dev``
 
 ### Cloudflare Tunnel (your server, public URL)
 ```bash

@@ -149,6 +149,13 @@ def _parse_args(argv=None) -> argparse.Namespace:
                    help="if >0, also mark pixels with Lab a-channel above this "
                         "threshold as background (catches dark-red shadows on "
                         "the wall that HSV misses; try 150 for red walls)")
+    p.add_argument("--r-dominance", type=float, default=0.0,
+                   help="if >0, also kill pixels where R >= ratio * max(G,B); "
+                        "1.6 catches saturated wall red anywhere in the frame "
+                        "regardless of connectivity (skin/polka-dot/gold all "
+                        "have R closer to G/B and survive)")
+    p.add_argument("--r-dominance-floor", type=int, default=90,
+                   help="minimum R value for the dominance check")
     p.add_argument("--object-aware", action="store_true",
                    help="restrict the kill mask to the largest background component "
                         "reachable from the frame corners — preserves any object "
@@ -237,31 +244,46 @@ def _kill_mask(frame_bgr: np.ndarray, lo1, up1, lo2, up2,
                feather: int, erode_px: int = 0,
                object_aware: bool = False,
                lab_red_a: int = 0,
-               min_trapped_size: int = 0) -> np.ndarray:
+               min_trapped_size: int = 0,
+               r_dominance: float = 0.0,
+               r_dominance_floor: int = 90,
+               return_definite: bool = False):
+    """Build the chroma kill mask. Returns either ``kill`` or ``(kill, definite)``.
+
+    When ``return_definite`` is True, the R-dominance "definite wall" mask
+    is returned SEPARATELY so the caller can apply it AFTER protect-mask
+    subtraction — so pure red wall pixels at object edges are always
+    killed even if the protect dilate radius reaches them.
+    """
     hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
     m = cv2.inRange(hsv, np.array(lo1, np.uint8), np.array(up1, np.uint8))
     if lo2 is not None and up2 is not None:
         m = cv2.bitwise_or(m, cv2.inRange(hsv, np.array(lo2, np.uint8), np.array(up2, np.uint8)))
     if lab_red_a > 0:
-        # Lab a-channel catches dark-red shadows on the wall that HSV misses.
         m = cv2.bitwise_or(m, _lab_red_mask(frame_bgr, a_thresh=lab_red_a))
+    definite_mask = None
+    if r_dominance > 0:
+        definite_mask = _definite_wall_mask(frame_bgr, r_dominance, r_dominance_floor)
     if object_aware:
-        # Close small holes inside the wall first, then keep edge-reachable
-        # components — plus any non-edge component bigger than
-        # ``min_trapped_size`` so wall pixels trapped between objects are
-        # killed too (without sweeping up small costume features).
         k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
         closed = cv2.morphologyEx(m, cv2.MORPH_CLOSE, k)
         m = _largest_corner_component(closed, min_trapped_size=min_trapped_size)
+    if not return_definite and definite_mask is not None:
+        m = cv2.bitwise_or(m, definite_mask)
     if erode_px > 0:
-        # Morphological open spares small isolated red islands (polka dots, lips, etc.)
         k = max(1, erode_px) * 2 + 1
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
         m = cv2.morphologyEx(m, cv2.MORPH_OPEN, kernel)
     if feather > 0:
         kf = feather * 2 + 1
         m = cv2.GaussianBlur(m, (kf, kf), 0)
-    return m.astype(np.float32) / 255.0
+    kill_f = m.astype(np.float32) / 255.0
+    if return_definite:
+        defin_f = (definite_mask.astype(np.float32) / 255.0
+                   if definite_mask is not None else
+                   np.zeros_like(kill_f))
+        return kill_f, defin_f
+    return kill_f
 
 
 def _protect_mask(frame_bgr: np.ndarray, lo, up, feather: int,
@@ -301,6 +323,32 @@ def _lab_red_mask(frame_bgr: np.ndarray, a_thresh: int = 150) -> np.ndarray:
     lab = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2LAB)
     a = lab[..., 1]
     return ((a > a_thresh)).astype(np.uint8) * 255
+
+
+def _definite_wall_mask(frame_bgr: np.ndarray,
+                        r_dominance: float = 1.6,
+                        r_floor: int = 90) -> np.ndarray:
+    """Pixels that are unmistakably the red backdrop, killed regardless of
+    connectivity or size.
+
+    A pixel passes only if its red channel both exceeds ``r_floor`` AND
+    is at least ``r_dominance`` times the maximum of green and blue:
+
+        R >= r_floor   AND   R >= r_dominance * max(G, B)
+
+    Skin tones never satisfy this (R rarely exceeds 1.4× G); polka dots
+    on the dress fail because they are pink (R close to G+B); even gold
+    has G close to R so the ratio doesn't trip. But the saturated red
+    wall — even in shadow — stays well above 1.6× the other channels.
+
+    This catches the small wall slivers trapped between rope columns
+    that escape both corner-floodfill and the trapped-size threshold.
+    """
+    bgr = frame_bgr.astype(np.float32)
+    b = bgr[..., 0]; g = bgr[..., 1]; r = bgr[..., 2]
+    other = np.maximum(g, b) + 1.0          # avoid divide-by-zero
+    mask = (r >= r_floor) & (r >= r_dominance * other)
+    return mask.astype(np.uint8) * 255
 
 
 def _despill(frame_bgr: np.ndarray, kill: np.ndarray, strength: float,
@@ -451,12 +499,16 @@ def main(argv=None) -> int:
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     break
-                kill = _kill_mask(
+                kill, definite_kill = _kill_mask(
                     frame, lo1, up1, lo2, up2,
                     args.feather, erode_px=args.erode_kill,
                     object_aware=args.object_aware,
                     lab_red_a=args.lab_red_a,
                     min_trapped_size=(preset.min_trapped_size if preset else 0),
+                    r_dominance=(preset.r_dominance if preset and not args.r_dominance
+                                  else args.r_dominance),
+                    r_dominance_floor=args.r_dominance_floor,
+                    return_definite=True,
                 )
                 interior = None
                 if protect_ranges:
@@ -482,7 +534,15 @@ def main(argv=None) -> int:
                     preset.interior_spill if (preset and not args.interior_spill)
                     else args.interior_spill
                 )
+                # R-dominance "definite wall" pixels override protect masks —
+                # pure-red wall at object edges is always removed.
+                if definite_kill is not None and definite_kill.any():
+                    kill = np.maximum(kill, definite_kill)
+                edge_feather = preset.edge_feather if preset else 0
                 alpha = np.clip(1.0 - kill, 0.0, 1.0)
+                if edge_feather > 0:
+                    k = edge_feather * 2 + 1
+                    alpha = cv2.GaussianBlur(alpha, (k, k), 0)
                 if rvm_engine is not None:
                     # Hybrid: union the RVM person alpha with the chroma keep
                     # mask. Non-human props survive via chroma corner-floodfill;

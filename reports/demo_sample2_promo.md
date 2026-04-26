@@ -1,4 +1,4 @@
-# Run report — 2026-04-26 22:19:14
+# Run report — 2026-04-26 22:37:53
 
 ## Output
 - **Video**: `outputs/demo_sample2_promo.mp4`
@@ -16,10 +16,10 @@
 
 ## Performance
 - **Frames**: 390
-- **Elapsed**: 150.33 s
-- **Average FPS**: 2.59
-- **Started**: 2026-04-26T22:19:14
-- **Finished**: 2026-04-26T22:21:45
+- **Elapsed**: 148.49 s
+- **Average FPS**: 2.63
+- **Started**: 2026-04-26T22:37:53
+- **Finished**: 2026-04-26T22:40:21
 
 ## Notes
 Chroma-key range: lower=0,120,60 upper=12,255,255; lower2= upper2=; feather=3; spill=0.6

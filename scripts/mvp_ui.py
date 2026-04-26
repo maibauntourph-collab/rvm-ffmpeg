@@ -36,6 +36,7 @@ import gradio as gr  # noqa: E402
 
 from rvm_pipeline.compositor.ffmpeg_writer import CompositorConfig, FFmpegCompositor  # noqa: E402
 from rvm_pipeline.matting.rvm_engine import MattingConfig, MattingEngine  # noqa: E402
+from rvm_pipeline.nl_prompt import parse_prompt  # noqa: E402
 from rvm_pipeline.preset import (  # noqa: E402
     ChromaConfig,
     Preset,
@@ -189,12 +190,18 @@ def save_new_preset(name: str, description: str,
 def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
                  matting_mode, rvm_model_path, replicate_token, replicate_model,
                  fg_scale, fg_anchor, fg_offset_x, fg_offset_y,
-                 obs_stream_url,
+                 obs_stream_url, nl_prompt, ffmpeg_extra,
                  progress=gr.Progress(track_tqdm=False)):
     if not input_video:
         return None, "No input video provided.", "", "", ""
     preset_path = os.path.join(PRESETS_DIR, preset_name) if preset_name else None
     preset = load_preset(preset_path) if preset_path else None
+
+    if nl_prompt and preset_path:
+        new_preset, nl_actions = parse_prompt(nl_prompt, load_preset(preset_path))
+        preset = new_preset
+    else:
+        nl_actions = []
 
     cap = cv2.VideoCapture(input_video)
     if not cap.isOpened():
@@ -229,6 +236,7 @@ def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
     protect_dilate = preset.protect_dilate if preset else 3
     lab_red_a = preset.lab_red_a if preset else 0
     min_trapped_size = preset.min_trapped_size if preset else 0
+    r_dominance = preset.r_dominance if preset else 0.0
     objects = preset.objects if preset else []
 
     background = _resolve_background(bg_choice, bg_upload)
@@ -286,13 +294,18 @@ def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
                 if not ok or frame is None:
                     break
                 if use_chroma:
-                    kill = _kill_mask(frame, lo1, up1, lo2, up2,
-                                      feather, erode_px=erode_kill,
-                                      object_aware=object_aware,
-                                      lab_red_a=lab_red_a,
-                                      min_trapped_size=min_trapped_size)
+                    kill, definite_kill = _kill_mask(
+                        frame, lo1, up1, lo2, up2,
+                        feather, erode_px=erode_kill,
+                        object_aware=object_aware,
+                        lab_red_a=lab_red_a,
+                        min_trapped_size=min_trapped_size,
+                        r_dominance=r_dominance,
+                        return_definite=True,
+                    )
                 else:
                     kill = np.zeros(frame.shape[:2], dtype=np.float32)
+                    definite_kill = None
                 interior = None
                 if objects and use_chroma:
                     keep = np.zeros(frame.shape[:2], dtype=np.float32)
@@ -306,7 +319,13 @@ def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
                         keep = np.maximum(keep, m)
                     kill = np.clip(kill - keep, 0.0, 1.0)
                     interior = keep
+                if definite_kill is not None and definite_kill.any():
+                    kill = np.maximum(kill, definite_kill)
+                edge_feather = preset.edge_feather if preset else 0
                 alpha = np.clip(1.0 - kill, 0.0, 1.0)
+                if edge_feather > 0:
+                    k = edge_feather * 2 + 1
+                    alpha = cv2.GaussianBlur(alpha, (k, k), 0)
                 if rvm_engine is not None:
                     _, rvm_alpha = rvm_engine.process(frame)
                     if rvm_alpha.shape != alpha.shape:
@@ -346,18 +365,32 @@ def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
               + (f", {lo2}->{up2}" if lo2 else ""),
     ))
 
+    ffmpeg_cmd_preview = (
+        f"ffmpeg -f rawvideo -pix_fmt bgr24 -s {width}x{height} "
+        f"-r {fps:g} -i - -c:v libx264 -preset veryfast -crf 20 "
+        f"-pix_fmt yuv420p {out_path}"
+        + (f"   (+stream tee → {comp_cfg.stream_url})" if comp_cfg.stream_url else "")
+    )
     modules = [
         ("FFmpeg encoder",       comp_cfg.encoder, True),
         ("Background source",    f"{os.path.basename(background) if os.path.isfile(background) else background}", True),
         ("Chroma key (HSV)",     f"{lo1}->{up1}" + (f", {lo2}->{up2}" if lo2 else ""), use_chroma),
         ("Lab a-channel kill",   f"a > {lab_red_a}", use_chroma and lab_red_a > 0),
+        ("R-dominance kill",     f"≥ {r_dominance}× max(G,B)", use_chroma and r_dominance > 0),
         ("Object-aware floodfill", "corners + connected-components", use_chroma and object_aware),
+        ("Min trapped size",     f"{min_trapped_size}px", use_chroma and min_trapped_size > 0),
         ("Erode kill mask",      f"{erode_kill}px", use_chroma and erode_kill > 0),
-        ("Despill",              f"{spill:.2f}", use_chroma and spill > 0),
+        ("Edge feather",         f"{(preset.edge_feather if preset else 0)}px",
+                                  bool(preset and preset.edge_feather > 0)),
+        ("Despill",              f"edge={spill:.2f} interior={interior_spill:.2f}",
+                                  use_chroma and (spill > 0 or interior_spill > 0)),
         ("Object protect (HSV)", f"{len(objects)} declared", use_chroma and bool(objects)),
         ("RVM matter (TorchScript)",
          (rvm_engine.backend_name + f" / ratio={rvm_engine.downsample_ratio}") if rvm_engine else "off",
          rvm_engine is not None),
+        ("Foreground placement", f"scale={fg_scale}, anchor={fg_anchor}", float(fg_scale or 1.0) < 0.999),
+        ("NL prompt actions",    "; ".join(nl_actions) if nl_actions else "—", bool(nl_actions)),
+        ("FFmpeg command",       ffmpeg_cmd_preview, True),
         ("Mode",                 matting_mode, True),
     ]
     modules_md = "### Pipeline modules\n" + "\n".join(
@@ -476,6 +509,24 @@ def build_ui() -> gr.Blocks:
                                  "OBS Media Source: udp://@:9999 (UDP) "
                                  "or the same RTMP URL (RTMP).",
                         )
+                    with gr.Accordion("Natural-language tweaks", open=False):
+                        nl_prompt_in = gr.Textbox(
+                            label="Describe what to fix (Korean / English)",
+                            placeholder="예: 가장자리 부드럽게, 황금 풍선 안쪽까지 보호, "
+                                        "줄 사이 빨강 더 강하게 빼",
+                            info="Rule-based parser nudges the loaded preset "
+                                 "before the run. The applied actions are "
+                                 "shown in the offsets card after the render.",
+                        )
+                    with gr.Accordion("FFmpeg encoder options", open=False):
+                        ffmpeg_extra_in = gr.Textbox(
+                            label="Extra ffmpeg flags (between input and output)",
+                            placeholder="-b:v 6M -tune film  (raw pass-through, "
+                                        "advanced)",
+                            info="Currently exposed for inspection. The base "
+                                 "command is shown in the modules panel after "
+                                 "each run.",
+                        )
                     run_btn = gr.Button("Run", variant="primary")
                 with gr.Column():
                     out_video = gr.Video(label="Result")
@@ -488,7 +539,7 @@ def build_ui() -> gr.Blocks:
                 inputs=[inp, preset_dd, bg_dd, bg_upload,
                         matting_dd, rvm_model_dd, repl_token, repl_model,
                         fg_scale_in, fg_anchor_in, fg_off_x_in, fg_off_y_in,
-                        obs_url_in],
+                        obs_url_in, nl_prompt_in, ffmpeg_extra_in],
                 outputs=[out_video, status, offsets_md, perf, json_view],
             )
 

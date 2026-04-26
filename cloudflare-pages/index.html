@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RVM + Chroma Studio MVP</title>
+<style>
+  :root {
+    --bg: #0e0f1a; --panel: #1a1d2e; --accent: #c2a14a; --text: #e6e8ee; --muted: #8b91a4;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: radial-gradient(ellipse at top, #1d1f33 0%, var(--bg) 60%);
+    color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  header { padding: 64px 24px 24px; text-align: center; }
+  h1 { font-size: 36px; margin: 0 0 8px; letter-spacing: -0.02em; }
+  .tag { color: var(--muted); font-size: 14px; }
+  .container { max-width: 920px; margin: 0 auto; padding: 24px; }
+  .grid { display: grid; gap: 16px; grid-template-columns: 1fr; }
+  @media (min-width: 720px) { .grid { grid-template-columns: 1fr 1fr; } }
+  .card {
+    background: var(--panel); border: 1px solid rgba(255,255,255,0.06);
+    border-radius: 12px; padding: 24px;
+  }
+  .card h2 { margin: 0 0 8px; font-size: 18px; color: var(--accent); }
+  .card p { margin: 0 0 12px; color: var(--text); font-size: 14px; line-height: 1.5; }
+  .btn {
+    display: inline-block; padding: 10px 16px; border-radius: 8px;
+    background: var(--accent); color: #1a1300; text-decoration: none;
+    font-weight: 600; font-size: 14px;
+  }
+  .btn.outline { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+  code { background: rgba(255,255,255,0.05); padding: 2px 6px; border-radius: 4px; font-size: 13px; }
+  footer { text-align: center; color: var(--muted); padding: 24px; font-size: 13px; }
+  ul { padding-left: 18px; line-height: 1.6; font-size: 14px; color: var(--text); }
+</style>
+</head>
+<body>
+<header>
+  <h1>🎬 RVM + Chroma Studio MVP</h1>
+  <p class="tag">Robust Video Matting · Chroma key · FFmpeg compositor · Gradio UI</p>
+</header>
+<div class="container">
+  <div class="grid">
+    <div class="card">
+      <h2>What it does</h2>
+      <p>Studio matting pipeline with four switchable modes:
+      <strong>chroma</strong>, <strong>RVM</strong>, <strong>hybrid</strong>, <strong>Replicate</strong>.
+      Per-set presets declare the protected objects (gold balloon, teal fur seat,
+      hair, skin, polka-dot patterns) so they survive the key.</p>
+      <ul>
+        <li>Auto-detected matting offsets shown on every run</li>
+        <li>Object-aware corner floodfill + R-dominance kill for tricky gaps</li>
+        <li>Foreground scale + anchor + offset for "approaching" effects</li>
+        <li>OBS streaming output (UDP / RTMP)</li>
+        <li>Fully offline-capable Docker image</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2>Try the demo</h2>
+      <p>The Gradio UI runs on Hugging Face Spaces (or your own server).</p>
+      <p>
+        <a class="btn" href="https://huggingface.co/spaces/maibauntourph-collab/rvm-ffmpeg" target="_blank">Open the demo →</a>
+      </p>
+      <p style="margin-top: 16px;">
+        <a class="btn outline" href="https://github.com/maibauntourph-collab/rvm-ffmpeg" target="_blank">Source on GitHub</a>
+      </p>
+    </div>
+    <div class="card">
+      <h2>Run locally</h2>
+      <p>Clone, install, launch:</p>
+      <pre style="background: #0a0b15; padding: 12px; border-radius: 6px; overflow-x: auto; margin: 0;"><code>git clone https://github.com/maibauntourph-collab/rvm-ffmpeg
+cd rvm-ffmpeg
+pip install -r requirements.txt
+python app.py</code></pre>
+      <p style="margin-top: 12px;">Opens at <code>http://localhost:7860</code>.</p>
+    </div>
+    <div class="card">
+      <h2>Deploy your own</h2>
+      <p>Three deployment paths included:</p>
+      <ul>
+        <li><strong>Hugging Face Spaces</strong> — push the repo, public URL automatic</li>
+        <li><strong>Cloudflare Tunnel</strong> — <code>./scripts/deploy_cloudflare.sh</code></li>
+        <li><strong>Docker (offline)</strong> — <code>docker build -t rvm-studio .</code></li>
+      </ul>
+    </div>
+  </div>
+</div>
+<footer>
+  Built with Robust Video Matting (PeterL1n) + FFmpeg + Gradio. Open source on GitHub.
+</footer>
+</body>
+</html>

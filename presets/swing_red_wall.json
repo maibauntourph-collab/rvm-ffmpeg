@@ -18,13 +18,15 @@
   "protect_dilate": 4,
   "lab_red_a": 138,
   "min_trapped_size": 0,
+  "r_dominance": 1.6,
+  "edge_feather": 7,
   "objects": [
     {
       "name": "gold balloon",
       "hsv_lower": [12, 30, 35],
       "hsv_upper": [42, 255, 255],
-      "close_px": 27,
-      "dilate_px": 9,
+      "close_px": 23,
+      "dilate_px": 3,
       "feather_px": 6
     },
     {
