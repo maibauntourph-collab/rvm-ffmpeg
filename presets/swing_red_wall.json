@@ -21,11 +21,11 @@
   "objects": [
     {
       "name": "gold balloon",
-      "hsv_lower": [15, 40, 40],
-      "hsv_upper": [40, 255, 255],
-      "close_px": 19,
-      "dilate_px": 6,
-      "feather_px": 5
+      "hsv_lower": [12, 30, 35],
+      "hsv_upper": [42, 255, 255],
+      "close_px": 27,
+      "dilate_px": 9,
+      "feather_px": 6
     },
     {
       "name": "teal swing seat (fur)",
