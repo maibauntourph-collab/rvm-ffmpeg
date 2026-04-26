@@ -1,0 +1,20 @@
+{
+  "name": "rvm-ffmpeg",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RVM + Chroma Studio MVP — Python Gradio app + Cloudflare Pages landing site.",
+  "scripts": {
+    "dev": "python app.py",
+    "dev:reload": "gradio app.py",
+    "build": "echo 'Static landing page in cloudflare-pages/ — no build step needed.'",
+    "deploy": "wrangler pages deploy cloudflare-pages --project-name=rvm-ffmpeg --branch=main",
+    "deploy:preview": "wrangler pages deploy cloudflare-pages --project-name=rvm-ffmpeg",
+    "tunnel": "bash scripts/deploy_cloudflare.sh",
+    "test": "PYTHONPATH=src python -m unittest discover -s tests -v",
+    "docker:build": "docker build -t rvm-studio .",
+    "docker:run": "docker run --rm -p 7860:7860 -v \"$PWD/models:/app/models\" -v \"$PWD/outputs:/app/outputs\" rvm-studio"
+  },
+  "devDependencies": {
+    "wrangler": "^3.86.0"
+  }
+}

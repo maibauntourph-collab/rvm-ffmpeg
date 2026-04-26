@@ -36,7 +36,19 @@ a public ``*.hf.space`` URL.
 After the build the live demo lives at:
   https://huggingface.co/spaces/<your-username>/rvm-ffmpeg
 
-### Cloudflare Pages (static landing page)
+### npm-style deploy commands (Cloudflare Pages via wrangler)
+```bash
+npm install                  # installs wrangler dev dep
+npx wrangler login           # one-time browser auth with Cloudflare
+npm run deploy               # publishes cloudflare-pages/ → rvm-ffmpeg.pages.dev
+npm run deploy:preview       # preview branch URL (rvm-ffmpeg-<branch>.pages.dev)
+npm run dev                  # starts the local Gradio UI
+npm run dev:reload           # same with hot-reload
+npm run tunnel               # exposes localhost via Cloudflare Tunnel
+npm test                     # python unittests
+```
+
+### Cloudflare Pages (Connect-from-Git, no CLI)
 For a vanity URL like ``rvm-ffmpeg.pages.dev``, deploy a static landing
 page that links to the live HF Space:
 

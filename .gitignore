@@ -41,3 +41,7 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Node / wrangler (deploy tooling only)
+node_modules/
+.wrangler/
