@@ -1,0 +1,22 @@
+.git
+.github
+__pycache__
+*.pyc
+.venv
+venv
+.idea
+.vscode
+
+# Heavy runtime artifacts — not needed in the image
+outputs/*.mp4
+outputs/*.mov
+samples/*.mp4
+samples/*.mov
+backgrounds/*.mp4
+backgrounds/*.mov
+reports/*.md
+
+# Model weights are mounted at runtime
+models/*.pth
+models/*.torchscript
+models/*.onnx

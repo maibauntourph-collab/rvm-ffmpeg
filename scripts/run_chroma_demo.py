@@ -162,6 +162,9 @@ def _parse_args(argv=None) -> argparse.Namespace:
                    help="blur radius for the protect mask")
     p.add_argument("--spill", type=float, default=0.0,
                    help="spill desaturation strength on near-key pixels (0..1)")
+    p.add_argument("--interior-spill", type=float, default=0.0,
+                   help="spill suppression inside protect-mask interiors (0..1) — "
+                        "removes red bounce-light from gold/teal object surfaces")
     p.add_argument("--encoder", default="libx264", choices=["libx264", "nvenc"])
     p.add_argument("--output-name", default="")
     p.add_argument("--output-dir", default="outputs")
@@ -272,19 +275,48 @@ def _lab_red_mask(frame_bgr: np.ndarray, a_thresh: int = 150) -> np.ndarray:
     return ((a > a_thresh)).astype(np.uint8) * 255
 
 
-def _despill(frame_bgr: np.ndarray, kill: np.ndarray, strength: float) -> np.ndarray:
-    """Reduce red-channel contamination near the matte edge.
+def _despill(frame_bgr: np.ndarray, kill: np.ndarray, strength: float,
+             interior_mask: np.ndarray = None,
+             interior_strength: float = 0.0) -> np.ndarray:
+    """Reduce red-channel contamination from spill light.
 
-    For red keys, where ``kill`` is non-zero but the pixel survived, pull the
-    red channel down toward the average of green and blue.
+    Two passes:
+      * **Edge pass** — partial kill zone (between 5% and 95%) — these
+        are anti-aliased boundary pixels that pick up backdrop tint.
+      * **Interior pass** *(optional)* — inside ``interior_mask`` (union
+        of object protect masks), to flush red bounce-light from solid
+        surfaces (gold balloon folds, teal fur seat).
+
+    Red-key formula::
+
+        target = max(G, B)
+        spill  = max(0, R - target)        # excess red beyond what's
+                                            # natural for this pixel
+        new_R  = R - strength * spill
+
+    Unlike a "pull R toward average(G,B)" formula, this leaves true
+    warm tones (gold, skin) intact: gold keeps its warm dominance, but
+    the red wall's bounce light is removed.
     """
-    if strength <= 0:
+    if strength <= 0 and interior_strength <= 0:
         return frame_bgr
     bgr = frame_bgr.astype(np.float32)
-    edge = (kill > 0.05) & (kill < 0.95)
-    target = (bgr[..., 0] + bgr[..., 1]) / 2.0
-    new_red = bgr[..., 2] * (1.0 - strength) + target * strength
-    bgr[..., 2] = np.where(edge, new_red, bgr[..., 2])
+    target = np.maximum(bgr[..., 0], bgr[..., 1])
+    spill_amount = np.clip(bgr[..., 2] - target, 0.0, None)
+
+    if strength > 0:
+        edge = (kill > 0.05) & (kill < 0.95) & (spill_amount > 0)
+        new_red = bgr[..., 2] - strength * spill_amount
+        bgr[..., 2] = np.where(edge, new_red, bgr[..., 2])
+
+    if interior_mask is not None and interior_strength > 0:
+        m = interior_mask
+        if m.dtype != np.float32:
+            m = m.astype(np.float32)
+        s = interior_strength * np.clip(m, 0.0, 1.0)
+        s = np.where(spill_amount > 0, s, 0.0)
+        bgr[..., 2] = bgr[..., 2] - s * spill_amount
+
     return np.clip(bgr, 0, 255).astype(np.uint8)
 
 
@@ -385,6 +417,7 @@ def main(argv=None) -> int:
                                   args.feather, erode_px=args.erode_kill,
                                   object_aware=args.object_aware,
                                   lab_red_a=args.lab_red_a)
+                interior = None
                 if protect_ranges:
                     keep = np.zeros(frame.shape[:2], dtype=np.float32)
                     close_px = preset.protect_close if preset else 9
@@ -403,8 +436,15 @@ def main(argv=None) -> int:
                         )
                         keep = np.maximum(keep, m)
                     kill = np.clip(kill - keep, 0.0, 1.0)
+                    interior = keep
+                interior_strength = (
+                    preset.interior_spill if (preset and not args.interior_spill)
+                    else args.interior_spill
+                )
                 alpha = np.clip(1.0 - kill, 0.0, 1.0)
-                fgr = _despill(frame, kill, args.spill)
+                fgr = _despill(frame, kill, args.spill,
+                               interior_mask=interior,
+                               interior_strength=interior_strength)
                 comp.write(fgr, alpha)
                 frames += 1
                 if args.max_frames and frames >= args.max_frames:

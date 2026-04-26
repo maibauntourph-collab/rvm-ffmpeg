@@ -199,6 +199,7 @@ def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
     feather = preset.feather if preset else 3
     erode_kill = preset.erode_kill if preset else 0
     spill = preset.spill if preset else 0.4
+    interior_spill = preset.interior_spill if preset else 0.0
     # Corner-floodfill is forced ON unless the preset explicitly disables it.
     # This guarantees costume patterns sharing the backdrop's colour are
     # always preserved — they are not connected to any frame corner so the
@@ -238,6 +239,7 @@ def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
                                   feather, erode_px=erode_kill,
                                   object_aware=object_aware,
                                   lab_red_a=lab_red_a)
+                interior = None
                 if objects:
                     keep = np.zeros(frame.shape[:2], dtype=np.float32)
                     for o in objects:
@@ -249,8 +251,11 @@ def run_pipeline(input_video, preset_name, bg_choice, bg_upload,
                         )
                         keep = np.maximum(keep, m)
                     kill = np.clip(kill - keep, 0.0, 1.0)
+                    interior = keep
                 alpha = np.clip(1.0 - kill, 0.0, 1.0)
-                fgr = _despill(frame, kill, spill)
+                fgr = _despill(frame, kill, spill,
+                               interior_mask=interior,
+                               interior_strength=interior_spill)
                 comp.write(fgr, alpha)
                 frames += 1
                 if n_total > 0 and frames % 5 == 0:

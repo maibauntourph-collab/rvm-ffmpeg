@@ -79,6 +79,7 @@ class Preset:
     feather: int = 3
     erode_kill: int = 0
     spill: float = 0.4
+    interior_spill: float = 0.0
     protect_feather: int = 4
     protect_close: int = 9
     protect_dilate: int = 3
@@ -124,6 +125,7 @@ class Preset:
             feather=int(data.get("feather", 3)),
             erode_kill=int(data.get("erode_kill", 0)),
             spill=float(data.get("spill", 0.4)),
+            interior_spill=float(data.get("interior_spill", 0.0)),
             protect_feather=int(data.get("protect_feather", 4)),
             protect_close=int(data.get("protect_close", 9)),
             protect_dilate=int(data.get("protect_dilate", 3)),

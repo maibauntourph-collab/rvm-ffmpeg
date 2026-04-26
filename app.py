@@ -19,6 +19,12 @@ from __future__ import annotations
 import os
 import sys
 
+# Default to a fully offline-friendly stance — no analytics, no share tunnels,
+# no version-check phone-home. Override via env vars when intentional.
+os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(ROOT, "src")
 SCRIPTS = os.path.join(ROOT, "scripts")
