@@ -161,7 +161,8 @@ def open_source(cfg: SourceConfig) -> VideoSource:
         return OpenCVSource(index, width=cfg.width, height=cfg.height)
     if kind == "file":
         if not cfg.target:
-            raise ValueError("file source requires --source-target=<path>")
+            raise ValueError("file source requires --source-target=<path-or-url>")
+        # OpenCV/ffmpeg natively handle local paths and http(s)/rtsp/rtmp URLs.
         return OpenCVSource(cfg.target)
     if kind == "ndi":
         if not cfg.target:

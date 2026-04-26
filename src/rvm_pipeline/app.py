@@ -43,7 +43,8 @@ def _parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="RVM + FFmpeg real-time matting pipeline")
 
     p.add_argument("--source", choices=["webcam", "file", "ndi", "synthetic"], default="synthetic")
-    p.add_argument("--source-target", default="", help="webcam index, file path, or NDI stream name")
+    p.add_argument("--source-target", default="",
+                   help="webcam index, file path or http(s)/rtsp URL, or NDI stream name")
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
     p.add_argument("--fps", type=float, default=30.0)
