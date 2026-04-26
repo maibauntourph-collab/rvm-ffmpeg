@@ -49,6 +49,81 @@ def _parse_triplet(s: str) -> tuple[int, int, int]:
     return tuple(parts)  # type: ignore[return-value]
 
 
+def _auto_detect_key(input_path: str, sample_frames: int = 8, border_pct: float = 0.10):
+    """Sample border pixels and infer the dominant chroma range.
+
+    Returns ``(lo1, up1, lo2, up2_or_none)``. Border-strip sampling assumes the
+    studio backdrop fills the frame edges — true for typical chroma shoots.
+    Hue wrap-around (red) is detected when the histogram has mass at both ends
+    of the 0..180 range.
+    """
+    cap = cv2.VideoCapture(input_path)
+    if not cap.isOpened():
+        raise RuntimeError(f"Could not open: {input_path}")
+    n_total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or sample_frames
+    step = max(1, n_total // sample_frames)
+    pixels: list[np.ndarray] = []
+    i = 0
+    while True:
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            break
+        if i % step == 0:
+            h, w = frame.shape[:2]
+            bw = max(2, int(w * border_pct))
+            bh = max(2, int(h * border_pct))
+            strips = [
+                frame[:bh, :, :].reshape(-1, 3),
+                frame[-bh:, :, :].reshape(-1, 3),
+                frame[:, :bw, :].reshape(-1, 3),
+                frame[:, -bw:, :].reshape(-1, 3),
+            ]
+            pixels.append(np.concatenate(strips, axis=0))
+        i += 1
+        if len(pixels) >= sample_frames:
+            break
+    cap.release()
+    if not pixels:
+        raise RuntimeError(f"No frames sampled from {input_path}")
+
+    bgr = np.concatenate(pixels, axis=0)
+    hsv = cv2.cvtColor(bgr.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_BGR2HSV).reshape(-1, 3)
+
+    # Drop dark / unsaturated pixels — backdrops are saturated, props/shadows aren't.
+    keep = (hsv[:, 1] > 80) & (hsv[:, 2] > 50)
+    if keep.sum() < 64:
+        keep = (hsv[:, 1] > 40) & (hsv[:, 2] > 30)
+    sel = hsv[keep]
+    if len(sel) == 0:
+        raise RuntimeError("No saturated border pixels — cannot auto-detect key.")
+
+    # Circular hue histogram → find the dominant hue (mode) on a smoothed curve.
+    h_hist = np.bincount(sel[:, 0], minlength=180).astype(np.float32)
+    kernel = np.ones(7, dtype=np.float32) / 7.0
+    h_smooth = np.convolve(np.concatenate([h_hist[-3:], h_hist, h_hist[:3]]), kernel, mode="valid")
+    mode_h = int(np.argmax(h_smooth))
+
+    # Restrict to pixels close (circular distance) to the mode, then derive bounds.
+    circ_dist = np.minimum(np.abs(sel[:, 0].astype(int) - mode_h), 180 - np.abs(sel[:, 0].astype(int) - mode_h))
+    near = sel[circ_dist <= 12]
+    if len(near) < 64:
+        near = sel
+    s_lo = max(60, int(np.percentile(near[:, 1], 5)) - 15)
+    v_lo = max(20, int(np.percentile(near[:, 2], 2)) - 15)
+    v_hi = 255
+    h_pad = 10
+
+    h_lo = mode_h - h_pad
+    h_hi = mode_h + h_pad
+    if h_lo < 0:
+        return ((0, s_lo, v_lo), (h_hi, 255, v_hi),
+                (180 + h_lo, s_lo, v_lo), (180, 255, v_hi))
+    if h_hi > 180:
+        return ((h_lo, s_lo, v_lo), (180, 255, v_hi),
+                (0, s_lo, v_lo), (h_hi - 180, 255, v_hi))
+    return (h_lo, s_lo, v_lo), (h_hi, 255, v_hi), None, None
+
+
 def _parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Chroma-key composite demo.")
     p.add_argument("--input", required=True)
@@ -58,6 +133,12 @@ def _parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--upper", default="12,255,255", help="primary HSV upper bound")
     p.add_argument("--lower2", default="", help="optional second HSV lower (for hue wrap, e.g. red)")
     p.add_argument("--upper2", default="", help="optional second HSV upper")
+    p.add_argument("--auto", action="store_true",
+                   help="auto-detect chroma range from border pixel sampling")
+    p.add_argument("--auto-samples", type=int, default=8,
+                   help="frames to sample for --auto")
+    p.add_argument("--auto-border", type=float, default=0.10,
+                   help="fraction of width/height treated as border for --auto")
     p.add_argument("--feather", type=int, default=5, help="kill-mask blur radius")
     p.add_argument("--spill", type=float, default=0.0,
                    help="spill desaturation strength on near-key pixels (0..1)")
@@ -111,10 +192,17 @@ def main(argv=None) -> int:
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     cap.release()
 
-    lo1 = _parse_triplet(args.lower)
-    up1 = _parse_triplet(args.upper)
-    lo2 = _parse_triplet(args.lower2) if args.lower2 else None
-    up2 = _parse_triplet(args.upper2) if args.upper2 else None
+    if args.auto:
+        lo1, up1, lo2, up2 = _auto_detect_key(
+            args.input, sample_frames=args.auto_samples, border_pct=args.auto_border,
+        )
+        print(f"[chroma] auto-detected key: lower={lo1} upper={up1}"
+              + (f"  lower2={lo2} upper2={up2}" if lo2 is not None else ""))
+    else:
+        lo1 = _parse_triplet(args.lower)
+        up1 = _parse_triplet(args.upper)
+        lo2 = _parse_triplet(args.lower2) if args.lower2 else None
+        up2 = _parse_triplet(args.upper2) if args.upper2 else None
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M")
     out_name = args.output_name or f"Chroma_{stamp}.mp4"

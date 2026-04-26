@@ -1,7 +1,7 @@
-# Run report — 2026-04-26 19:59:10
+# Run report — 2026-04-26 20:05:33
 
 ## Output
-- **Video**: `outputs/rvm_source_chroma.mp4`
+- **Video**: `outputs/rvm_source_chroma_auto.mp4`
 - **Resolution**: 1080 × 1920 @ 29.97 fps
 - **Encoder**: libx264
 - **Background**: backgrounds/portrait_loop_1080.mp4
@@ -16,10 +16,10 @@
 
 ## Performance
 - **Frames**: 390
-- **Elapsed**: 68.57 s
-- **Average FPS**: 5.69
-- **Started**: 2026-04-26T19:59:10
-- **Finished**: 2026-04-26T20:00:18
+- **Elapsed**: 67.46 s
+- **Average FPS**: 5.78
+- **Started**: 2026-04-26T20:05:33
+- **Finished**: 2026-04-26T20:06:40
 
 ## Notes
-Chroma-key range: lower=0,120,60 upper=12,255,255; lower2=168,120,60 upper2=180,255,255; feather=6; spill=0.6
+Chroma-key range: lower=0,120,60 upper=12,255,255; lower2= upper2=; feather=6; spill=0.6
